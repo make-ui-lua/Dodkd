@@ -1,0 +1,2220 @@
+--[[
+    DELTA QUICK EMOTE HUB
+    Complete Edition
+    Avatar Emotes + Presets
+    Keyboard Bindings
+    Floating Mobile Buttons
+    Drag / Resize / Lock / Reset
+]]
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TextChatService = game:GetService("TextChatService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Player = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+
+-- CONFIGURATION
+local PRESETS = {
+    "wave", "cheer", "laugh", "dance",
+    "dance2", "dance3", "point",
+}
+
+local Bindings = {}
+local KeyOwners = {}
+local AvatarEmotes = {}
+local Entries = {}
+
+local MobileSelected = {}
+local MobileButtons = {}
+local MobilePositions = {}
+
+local MobileButtonSize = 46
+local MobileLocked = false
+local DragState = nil
+local LastDragged = {}
+
+local BindingTarget = nil
+local CurrentFilter = "ALL"
+
+-- CLEANUP
+local OldGui = PlayerGui:FindFirstChild("DeltaQuickEmote")
+if OldGui then OldGui:Destroy() end
+
+-- GUI
+local Gui = Instance.new("ScreenGui")
+Gui.Name = "DeltaQuickEmote"
+Gui.ResetOnSpawn = false
+Gui.DisplayOrder = 999
+Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+Gui.Parent = PlayerGui
+
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.Size = UDim2.new(0.92, 0, 0, 440)
+Main.Position = UDim2.new(0.5, 0, 0.5, 0)
+Main.AnchorPoint = Vector2.new(0.5, 0.5)
+Main.BackgroundColor3 = Color3.fromRGB(18, 20, 29)
+Main.BorderSizePixel = 0
+Main.Parent = Gui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
+
+local SizeLimit = Instance.new("UISizeConstraint")
+SizeLimit.MinSize = Vector2.new(280, 360)
+SizeLimit.MaxSize = Vector2.new(420, 540)
+SizeLimit.Parent = Main
+
+local Border = Instance.new("UIStroke")
+Border.Color = Color3.fromRGB(75, 110, 190)
+Border.Thickness = 1.5
+Border.Parent = Main
+
+-- HEADER
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 45)
+Header.BackgroundColor3 = Color3.fromRGB(29, 34, 49)
+Header.BorderSizePixel = 0
+Header.Parent = Main
+Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 12)
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -90, 1, 0)
+Title.Position = UDim2.fromOffset(12, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "DELTA | QUICK EMOTE"
+Title.TextColor3 = Color3.new(1, 1, 1)
+Title.TextSize = 14
+Title.Font = Enum.Font.GothamBold
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = Header
+
+local Close = Instance.new("TextButton")
+Close.Size = UDim2.fromOffset(34, 30)
+Close.Position = UDim2.new(1, -40, 0, 7)
+Close.BackgroundColor3 = Color3.fromRGB(180, 55, 65)
+Close.Text = "X"
+Close.TextColor3 = Color3.new(1, 1, 1)
+Close.Font = Enum.Font.GothamBold
+Close.TextSize = 14
+Close.Parent = Header
+Instance.new("UICorner", Close).CornerRadius = UDim.new(0, 6)
+
+-- SEARCH
+local Search = Instance.new("TextBox")
+Search.Size = UDim2.new(1, -95, 0, 33)
+Search.Position = UDim2.fromOffset(10, 53)
+Search.BackgroundColor3 = Color3.fromRGB(34, 38, 53)
+Search.TextColor3 = Color3.new(1, 1, 1)
+Search.PlaceholderText = "Search emotes..."
+Search.PlaceholderColor3 = Color3.fromRGB(145, 150, 165)
+Search.Text = ""
+Search.TextSize = 12
+Search.Font = Enum.Font.Gotham
+Search.ClearTextOnFocus = false
+Search.Parent = Main
+Instance.new("UICorner", Search).CornerRadius = UDim.new(0, 7)
+
+local Refresh = Instance.new("TextButton")
+Refresh.Size = UDim2.new(0, 75, 0, 33)
+Refresh.Position = UDim2.new(1, -85, 0, 53)
+Refresh.BackgroundColor3 = Color3.fromRGB(48, 88, 150)
+Refresh.Text = "REFRESH"
+Refresh.TextColor3 = Color3.new(1, 1, 1)
+Refresh.TextSize = 10
+Refresh.Font = Enum.Font.GothamBold
+Refresh.Parent = Main
+Instance.new("UICorner", Refresh).CornerRadius = UDim.new(0, 7)
+
+-- FILTERS
+local Filters = Instance.new("Frame")
+Filters.Size = UDim2.new(1, -20, 0, 30)
+Filters.Position = UDim2.fromOffset(10, 96)
+Filters.BackgroundTransparency = 1
+Filters.Parent = Main
+
+local function MakeFilter(Text, X, Width)
+    local Button = Instance.new("TextButton")
+    Button.Size = UDim2.new(Width, -4, 1, 0)
+    Button.Position = UDim2.new(X, 0, 0, 0)
+    Button.BackgroundColor3 = Color3.fromRGB(43, 48, 65)
+    Button.Text = Text
+    Button.TextColor3 = Color3.new(1, 1, 1)
+    Button.TextSize = 10
+    Button.Font = Enum.Font.GothamBold
+    Button.Parent = Filters
+    Instance.new("UICorner", Button).CornerRadius = UDim.new(0, 6)
+    return Button
+end
+
+local AllButton = MakeFilter("ALL", 0, 0.34)
+local AvatarButton = MakeFilter("AVATAR", 0.34, 0.33)
+local PresetButton = MakeFilter("PRESETS", 0.67, 0.33)
+
+local Status = Instance.new("TextLabel")
+Status.Size = UDim2.new(1, -20, 0, 20)
+Status.Position = UDim2.fromOffset(10, 130)
+Status.BackgroundTransparency = 1
+Status.Text = "Loading emotes..."
+Status.TextColor3 = Color3.fromRGB(150, 185, 255)
+Status.TextSize = 10
+Status.Font = Enum.Font.Gotham
+Status.TextXAlignment = Enum.TextXAlignment.Left
+Status.Parent = Main
+
+-- EMOTE LIST
+local List = Instance.new("ScrollingFrame")
+List.Size = UDim2.new(1, -20, 1, -165)
+List.Position = UDim2.fromOffset(10, 153)
+List.BackgroundColor3 = Color3.fromRGB(24, 27, 38)
+List.BorderSizePixel = 0
+List.ScrollBarThickness = 3
+List.AutomaticCanvasSize = Enum.AutomaticSize.Y
+List.CanvasSize = UDim2.new()
+List.Parent = Main
+Instance.new("UICorner", List).CornerRadius = UDim.new(0, 8)
+
+local Layout = Instance.new("UIListLayout")
+Layout.Padding = UDim.new(0, 6)
+Layout.SortOrder = Enum.SortOrder.LayoutOrder
+Layout.Parent = List
+
+local Padding = Instance.new("UIPadding")
+Padding.PaddingTop = UDim.new(0, 7)
+Padding.PaddingLeft = UDim.new(0, 7)
+Padding.PaddingRight = UDim.new(0, 7)
+Padding.Parent = List
+
+-- MOBILE FLOATING LAYER
+local MobileLayer = Instance.new("Frame")
+MobileLayer.Name = "MobileLayer"
+MobileLayer.Size = UDim2.fromScale(1, 1)
+MobileLayer.BackgroundTransparency = 1
+MobileLayer.ZIndex = 30
+MobileLayer.Active = false
+MobileLayer.Visible = UIS.TouchEnabled
+MobileLayer.Parent = Gui
+
+local MobileControls = Instance.new("Frame")
+MobileControls.Name = "MobileControls"
+MobileControls.Size = UDim2.fromOffset(220, 42)
+MobileControls.Position = UDim2.new(0, 12, 1, -55)
+MobileControls.BackgroundColor3 = Color3.fromRGB(22, 27, 40)
+MobileControls.ZIndex = 40
+MobileControls.Parent = MobileLayer
+Instance.new("UICorner", MobileControls).CornerRadius = UDim.new(0, 9)
+
+local function MakeMobileControl(Text, X, Width)
+    local Button = Instance.new("TextButton")
+    Button.Size = UDim2.fromOffset(Width, 32)
+    Button.Position = UDim2.fromOffset(X, 5)
+    Button.BackgroundColor3 = Color3.fromRGB(55, 75, 120)
+    Button.Text = Text
+    Button.TextColor3 = Color3.new(1, 1, 1)
+    Button.TextSize = 11
+    Button.Font = Enum.Font.GothamBold
+    Button.ZIndex = 41
+    Button.Parent = MobileControls
+    Instance.new("UICorner", Button).CornerRadius = UDim.new(0, 6)
+    return Button
+end
+
+local Minus = MakeMobileControl("-", 5, 42)
+local Plus = MakeMobileControl("+", 51, 42)
+local Lock = MakeMobileControl("LOCK: OFF", 97, 68)
+local Reset = MakeMobileControl("RESET", 169, 46)
+
+local function UpdateMobileSizes()
+    for _, Button in pairs(MobileButtons) do
+        Button.Size = UDim2.fromOffset(MobileButtonSize * 2.15, MobileButtonSize)
+        Button.TextSize = math.max(10, MobileButtonSize * 0.24)
+    end
+end
+
+Minus.Activated:Connect(function()
+    MobileButtonSize = math.max(36, MobileButtonSize - 4)
+    UpdateMobileSizes()
+end)
+
+Plus.Activated:Connect(function()
+    MobileButtonSize = math.min(78, MobileButtonSize + 4)
+    UpdateMobileSizes()
+end)
+
+Lock.Activated:Connect(function()
+    MobileLocked = not MobileLocked
+    Lock.Text = MobileLocked and "LOCK: ON" or "LOCK: OFF"
+    Lock.BackgroundColor3 = MobileLocked
+        and Color3.fromRGB(180, 65, 65)
+        or Color3.fromRGB(55, 75, 120)
+    if MobileLocked then DragState = nil end
+end)
+
+-- HUMANOID
+local function GetHumanoid()
+    local Character = Player.Character
+    if not Character then return nil end
+    return Character:FindFirstChildOfClass("Humanoid")
+end
+
+-- EMOTE PLAYBACK
+local function SendEmoteCommand(Name)
+    local Message = "/e " .. Name
+    local Channels = TextChatService:FindFirstChild("TextChannels")
+
+    if Channels then
+        local General = Channels:FindFirstChild("RBXGeneral")
+        if General and General:IsA("TextChannel") then
+            local Ok = pcall(function()
+                General:SendAsync(Message)
+            end)
+            if Ok then return true end
+        end
+
+        for _, Channel in ipairs(Channels:GetChildren()) do
+            if Channel:IsA("TextChannel") then
+                local Ok = pcall(function()
+                    Channel:SendAsync(Message)
+                end)
+                if Ok then return true end
+            end
+        end
+    end
+
+    local Legacy = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+    local Remote = Legacy and Legacy:FindFirstChild("SayMessageRequest")
+
+    if Remote then
+        local Ok = pcall(function()
+            Remote:FireServer(Message, "All")
+        end)
+        if Ok then return true end
+    end
+
+    return false
+end
+
+local function PlayEmote(Name, IsPreset)
+    local Humanoid = GetHumanoid()
+    if not Humanoid then
+        Status.Text = "Character not ready"
+        return
+    end
+
+    task.spawn(function()
+        local Success, Result = pcall(function()
+            return Humanoid:PlayEmoteAsync(Name)
+        end)
+
+        if Success and Result then
+            Status.Text = "Playing: " .. Name
+            return
+        end
+
+        if IsPreset then
+            if SendEmoteCommand(Name) then
+                Status.Text = "Command sent: " .. Name
+            else
+                Status.Text = "Chat emotes unavailable"
+            end
+        else
+            Status.Text = "Emote unavailable: " .. Name
+        end
+    end)
+end
+
+-- MOBILE FLOATING BUTTON RENDER
+local function RenderMobileButtons()
+    for _, Button in pairs(MobileButtons) do
+        Button:Destroy()
+    end
+    MobileButtons = {}
+
+    if not MobileLayer.Visible then return end
+
+    local Selected = {}
+    for _, Entry in ipairs(Entries) do
+        if MobileSelected[Entry.name] then
+            table.insert(Selected, Entry)
+        end
+    end
+
+    local Camera = workspace.CurrentCamera
+    local Viewport = Camera and Camera.ViewportSize or Vector2.new(400, 800)
+
+    for Index, Entry in ipairs(Selected) do
+        local Name = Entry.name
+        local Button = Instance.new("TextButton")
+        Button.Name = "Mobile_" .. Name
+
+        local Width = MobileButtonSize * 2.15
+        local Height = MobileButtonSize
+        Button.Size = UDim2.fromOffset(Width, Height)
+
+        local Position = MobilePositions[Name]
+        if not Position then
+            local X = math.max(0, Viewport.X - Width - 12)
+            local Y = math.max(8, Viewport.Y - 105 - Index * (MobileButtonSize + 8))
+            Position = UDim2.fromOffset(X, Y)
+            MobilePositions[Name] = Position
+        end
+
+        local X = math.clamp(Position.X.Offset, 0, math.max(0, Viewport.X - Width))
+        local Y = math.clamp(Position.Y.Offset, 0, math.max(0, Viewport.Y - Height))
+        Button.Position = UDim2.fromOffset(X, Y)
+        MobilePositions[Name] = Button.Position
+
+        Button.BackgroundColor3 = Color3.fromRGB(47, 75, 135)
+        Button.Text = Name
+        Button.TextColor3 = Color3.new(1, 1, 1)
+        Button.TextSize = math.max(10, Height * 0.24)
+        Button.Font = Enum.Font.GothamBold
+        Button.TextTruncate = Enum.TextTruncate.AtEnd
+        Button.ZIndex = 45
+        Button.Parent = MobileLayer
+
+        Instance.new("UICorner", Button).CornerRadius = UDim.new(0, 10)
+
+        local ButtonBorder = Instance.new("UIStroke")
+        ButtonBorder.Color = Color3.fromRGB(100, 140, 220)
+        ButtonBorder.Thickness = 1
+        ButtonBorder.Parent = Button
+
+        MobileButtons[Name] = Button
+
+        Button.Activated:Connect(function()
+            if LastDragged[Name] and os.clock() < LastDragged[Name] then
+                return
+            end
+            PlayEmote(Name, Entry.preset)
+        end)
+
+        Button.InputBegan:Connect(function(Input)
+            if MobileLocked then return end
+            local Type = Input.UserInputType
+
+            if Type == Enum.UserInputType.Touch
+                or Type == Enum.UserInputType.MouseButton1 then
+                DragState = {
+                    button = Button,
+                    name = Name,
+                    start = Input.Position,
+                    startPos = Button.Position,
+                    inputType = Type,
+                    moved = false
+                }
+            end
+        end)
+    end
+end
+
+-- MOBILE DRAG HANDLER
+UIS.InputChanged:Connect(function(Input)
+    local Data = DragState
+    if not Data then return end
+
+    local IsTouch = Data.inputType == Enum.UserInputType.Touch
+        and Input.UserInputType == Enum.UserInputType.Touch
+
+    local IsMouse = Data.inputType == Enum.UserInputType.MouseButton1
+        and Input.UserInputType == Enum.UserInputType.MouseMovement
+
+    if not IsTouch and not IsMouse then return end
+
+    local Delta = Input.Position - Data.start
+
+    if Delta.Magnitude > 5 then
+        Data.moved = true
+        LastDragged[Data.name] = os.clock() + 0.4
+    end
+
+    if Data.moved and not MobileLocked then
+        local Camera = workspace.CurrentCamera
+        if not Camera then return end
+
+        local Viewport = Camera.ViewportSize
+        local Button = Data.button
+
+        local X = Data.startPos.X.Offset + Delta.X
+        local Y = Data.startPos.Y.Offset + Delta.Y
+
+        X = math.clamp(X, 0, math.max(0, Viewport.X - Button.AbsoluteSize.X))
+        Y = math.clamp(Y, 0, math.max(0, Viewport.Y - Button.AbsoluteSize.Y))
+
+        Button.Position = UDim2.fromOffset(X, Y)
+        MobilePositions[Data.name] = Button.Position
+    end
+end)
+
+UIS.InputEnded:Connect(function(Input)
+    local Data = DragState
+    if not Data then return end
+
+    local IsTouch = Data.inputType == Enum.UserInputType.Touch
+        and Input.UserInputType == Enum.UserInputType.Touch
+
+    local IsMouse = Data.inputType == Enum.UserInputType.MouseButton1
+        and Input.UserInputType == Enum.UserInputType.MouseButton1
+
+    if IsTouch or IsMouse then
+        if Data.moved then
+            LastDragged[Data.name] = os.clock() + 0.4
+        end
+        DragState = nil
+    end
+end)
+
+-- REFRESH EMOTE DATA
+local function RefreshData()
+    AvatarEmotes = {}
+    Entries = {}
+
+    local Humanoid = GetHumanoid()
+    if not Humanoid then
+        Status.Text = "Character not ready"
+        return
+    end
+
+    local Ok, Description = pcall(function()
+        return Humanoid:GetAppliedDescription()
+    end)
+
+    if Ok and Description then
+        local ReadOk, Data = pcall(function()
+            return Description:GetEmotes()
+        end)
+
+        if ReadOk and Data then
+            for Name, IDs in pairs(Data) do
+                if type(Name) == "string"
+                    and type(IDs) == "table"
+                    and #IDs > 0 then
+                    AvatarEmotes[Name:lower()] = true
+                    table.insert(Entries, {
+                        name = Name,
+                        kind = "AVATAR",
+                        preset = false
+                    })
+                end
+            end
+        end
+    end
+
+    for _, Name in ipairs(PRESETS) do
+        if not AvatarEmotes[Name:lower()] then
+            table.insert(Entries, {
+                name = Name,
+                kind = "PRESET",
+                preset = true
+            })
+        end
+    end
+
+    table.sort(Entries, function(A, B)
+        return A.name:lower() < B.name:lower()
+    end)
+end
+
+-- MAIN LIST RENDER
+local function Render()
+    for _, Child in ipairs(List:GetChildren()) do
+        if Child:IsA("Frame") then
+            Child:Destroy()
+        end
+    end
+
+    local Count = 0
+    local Query = Search.Text:lower()
+
+    for _, Entry in ipairs(Entries) do
+        local Show = CurrentFilter == "ALL" or CurrentFilter == Entry.kind
+        local Matches = Query == "" or Entry.name:lower():find(Query, 1, true)
+
+        if Show and Matches then
+            Count += 1
+
+            local Row = Instance.new("Frame")
+            Row.Size = UDim2.new(1, -4, 0, 46)
+            Row.BackgroundColor3 = Color3.fromRGB(37, 42, 57)
+            Row.BorderSizePixel = 0
+            Row.Parent = List
+            Instance.new("UICorner", Row).CornerRadius = UDim.new(0, 7)
+
+            local Name = Instance.new("TextLabel")
+            Name.Size = UDim2.new(0.28, 0, 1, 0)
+            Name.Position = UDim2.fromOffset(7, 0)
+            Name.BackgroundTransparency = 1
+            Name.Text = Entry.name
+            Name.TextColor3 = Color3.new(1, 1, 1)
+            Name.TextSize = 11
+            Name.Font = Enum.Font.GothamSemibold
+            Name.TextTruncate = Enum.TextTruncate.AtEnd
+            Name.TextXAlignment = Enum.TextXAlignment.Left
+            Name.Parent = Row
+
+            local Play = Instance.new("TextButton")
+            Play.Size = UDim2.new(0.19, 0, 0, 30)
+            Play.Position = UDim2.new(0.32, 0, 0.5, -15)
+            Play.BackgroundColor3 = Color3.fromRGB(42, 145, 100)
+            Play.Text = "PLAY"
+            Play.TextColor3 = Color3.new(1, 1, 1)
+            Play.TextSize = 10
+            Play.Font = Enum.Font.GothamBold
+            Play.Parent = Row
+            Instance.new("UICorner", Play).CornerRadius = UDim.new(0, 6)
+
+            Play.Activated:Connect(function()
+                PlayEmote(Entry.name, Entry.preset)
+            end)
+
+            local Bind = Instance.new("TextButton")
+            Bind.Size = UDim2.new(0.19, 0, 0, 30)
+            Bind.Position = UDim2.new(0.53, 0, 0.5, -15)
+            Bind.BackgroundColor3 = Color3.fromRGB(66, 85, 145)
+            Bind.Text = Bindings[Entry.name] or "KEY"
+            Bind.TextColor3 = Color3.new(1, 1, 1)
+            Bind.TextSize = 10
+            Bind.Font = Enum.Font.GothamBold
+            Bind.Parent = Row
+            Instance.new("UICorner", Bind).CornerRadius = UDim.new(0, 6)
+
+            Bind.Activated:Connect(function()
+                if not UIS.KeyboardEnabled then
+                    Status.Text = "Keyboard unavailable"
+                    return
+                end
+                BindingTarget = Entry.name
+                Status.Text = "Press a key for " .. Entry.name
+            end)
+
+            local Mobile = Instance.new("TextButton")
+            Mobile.Size = UDim2.new(0.23, 0, 0, 30)
+            Mobile.Position = UDim2.new(0.75, 0, 0.5, -15)
+            Mobile.BackgroundColor3 = Color3.fromRGB(65, 100, 155)
+            Mobile.Text = MobileSelected[Entry.name] and "MOB ON" or "MOBILE"
+            Mobile.TextColor3 = Color3.new(1, 1, 1)
+            Mobile.TextSize = 9
+            Mobile.Font = Enum.Font.GothamBold
+            Mobile.Parent = Row
+            Instance.new("UICorner", Mobile).CornerRadius = UDim.new(0, 6)
+
+            Mobile.Activated:Connect(function()
+                MobileSelected[Entry.name] = not MobileSelected[Entry.name]
+                if not MobileSelected[Entry.name] then
+                    MobilePositions[Entry.name] = nil
+                end
+                Render()
+            end)
+        end
+    end
+
+    Status.Text = "Showing " .. Count .. " emotes"
+    RenderMobileButtons()
+end
+
+-- FILTER EVENTS
+AllButton.Activated:Connect(function()
+    CurrentFilter = "ALL"
+    Render()
+end)
+
+AvatarButton.Activated:Connect(function()
+    CurrentFilter = "AVATAR"
+    Render()
+end)
+
+PresetButton.Activated:Connect(function()
+    CurrentFilter = "PRESET"
+    Render()
+end)
+
+Search:GetPropertyChangedSignal("Text"):Connect(Render)
+
+Refresh.Activated:Connect(function()
+    RefreshData()
+    Render()
+end)
+
+-- KEYBOARD BINDINGS
+UIS.InputBegan:Connect(function(Input, Processed)
+    if Input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+    local Key = Input.KeyCode.Name
+
+    if BindingTarget then
+        if Key == "Escape" then
+            BindingTarget = nil
+            Status.Text = "Binding cancelled"
+            return
+        end
+
+        if Key == "Backspace" then
+            local Old = Bindings[BindingTarget]
+            if Old then KeyOwners[Old] = nil end
+            Bindings[BindingTarget] = nil
+            BindingTarget = nil
+            Render()
+            Status.Text = "Key removed"
+            return
+        end
+
+        local Old = Bindings[BindingTarget]
+        if Old then KeyOwners[Old] = nil end
+
+        local Previous = KeyOwners[Key]
+        if Previous then Bindings[Previous] = nil end
+
+        Bindings[BindingTarget] = Key
+        KeyOwners[Key] = BindingTarget
+        BindingTarget = nil
+
+        Render()
+        Status.Text = "Key assigned: " .. Key
+        return
+    end
+
+    if Processed or UIS:GetFocusedTextBox() then return end
+
+    local Name = KeyOwners[Key]
+    if Name then
+        local IsPreset = false
+        for _, Preset in ipairs(PRESETS) do
+            if Preset == Name then
+                IsPreset = true
+                break
+            end
+        end
+        PlayEmote(Name, IsPreset)
+    end
+end)
+
+-- OPEN / CLOSE
+local Open = Instance.new("TextButton")
+Open.Size = UDim2.fromOffset(85, 36)
+Open.Position = UDim2.new(0, 12, 0.5, 0)
+Open.AnchorPoint = Vector2.new(0, 0.5)
+Open.BackgroundColor3 = Color3.fromRGB(50, 85, 155)
+Open.Text = "EMOTES"
+Open.TextColor3 = Color3.new(1, 1, 1)
+Open.TextSize = 12
+Open.Font = Enum.Font.GothamBold
+Open.Visible = false
+Open.Parent = Gui
+Instance.new("UICorner", Open).CornerRadius = UDim.new(0, 8)
+
+Close.Activated:Connect(function()
+    Main.Visible = false
+    Open.Visible = true
+end)
+
+Open.Activated:Connect(function()
+    Main.Visible = true
+    Open.Visible = false
+end)
+
+-- RESET MOBILE POSITIONS
+Reset.Activated:Connect(function()
+    for Name in pairs(MobilePositions) do
+        MobilePositions[Name] = nil
+    end
+    RenderMobileButtons()
+end)
+
+-- CHARACTER RESPAWN
+Player.CharacterAdded:Connect(function()
+    task.wait(1.5)
+    RefreshData()
+    Render()
+end)
+
+-- START
+task.wait(1)
+RefreshData()
+Render()
+
+print("[Delta Quick Emote Hub] Complete Edition Loaded")
+
+-- =========================================================
+-- DELTA QUICK V4.1: SHARED SCAN SCHEDULER + CACHED PLAYER LIST + ESP ADD-ON
+-- Built from the clean V1 integration. V2 bullet redirect code is absent.
+-- Ports HBSS_Old's FOV target selection and adaptive target-part sizing.
+-- No weapon hooks, no camera steering, and no movement modification.
+-- Optimized with throttled scans and bounded part sizing.
+-- =========================================================
+do
+    local DFX_Players = game:GetService("Players")
+    local DFX_RunService = game:GetService("RunService")
+    local DFX_UIS = game:GetService("UserInputService")
+    local DFX_Workspace = game:GetService("Workspace")
+    local DFX_LocalPlayer = DFX_Players.LocalPlayer
+    local DFX_PlayerGui = DFX_LocalPlayer:WaitForChild("PlayerGui")
+
+    local DFX_State = {
+        AimEnabled = false,
+        FovRadius = 120,
+        TargetPart = "Head",
+        TeamTarget = "Enemies",
+        Priority = "Closest",
+        WallCheck = false,
+        HitChance = 100,
+        MaxHitboxSize = 12,
+        SizeSmoothing = 0.65,
+        CurrentTarget = nil,
+        CurrentPart = nil,
+        OriginalPart = nil,
+        HitChanceTarget = nil,
+        HitChancePart = nil,
+        HitChancePass = true,
+        EspEnabled = false,
+        EspHighlight = false,
+        EspBox = true,
+        EspName = true,
+        EspHealth = true,
+        EspHeadDot = false,
+        EspHealthColor = false,
+        EspTeamTarget = "Enemies",
+        EspMaxDistance = 2000,
+    }
+
+    -- Independent HK configuration. V3 hitbox sizing and ESP remain untouched.
+    local DFX_HKState = {
+        Enabled = false,
+        Methods = {Raycast = true, FireServer = false, InvokeServer = false, MouseHit = false},
+        TeamTarget = "Enemies",
+        TargetPart = "Head",
+        Priority = "Closest",
+        WallCheck = false,
+        HitChance = 100,
+        HeadshotChance = 100,
+        FovRadius = 100,
+        FovVisible = true,
+        ThreeSixtyMode = false,
+        TargetRange = 500,
+        Prediction = 0,
+        BulletTeleport = false,
+        Wallbang = false,
+        RemoteNames = "hit,bullet,projectile,hitscan",
+        RemoteNameTokens = {"hit", "bullet", "projectile", "hitscan"},
+        CurrentPlayer = nil,
+        CurrentPart = nil,
+        LastTargetScan = 0,
+        TargetScanInterval = 0.20,
+        HookReady = false,
+        HookStatus = "Not initialized",
+    }
+
+    local DFX_DefaultColor = Color3.fromRGB(165, 80, 255)
+    local DFX_TargetColor = Color3.fromRGB(80, 255, 130)
+    local DFX_EspColor = Color3.fromRGB(175, 115, 255)
+    local DFX_EspObjects = {}
+    local DFX_Alive = true
+    -- Shared scheduler: V3 + HK scan on the same cadence, using one player traversal.
+    -- ESP refreshes less often than before to reduce mobile frame-time spikes.
+    local DFX_TargetScanInterval = 0.20
+    local DFX_EspUpdateInterval = 0.18
+    local DFX_SchedulerEpoch = os.clock()
+    local DFX_LastTargetScan = DFX_SchedulerEpoch - DFX_TargetScanInterval
+    local DFX_LastEspUpdate = DFX_SchedulerEpoch - DFX_EspUpdateInterval + 0.09
+    DFX_HKState.TargetScanInterval = DFX_TargetScanInterval
+    DFX_HKState.LastTargetScan = DFX_LastTargetScan
+
+    -- Cache the player roster; avoid allocating GetPlayers() arrays on every scan.
+    local DFX_PlayerSnapshot = {}
+    local DFX_PlayerSet = {}
+    local function DFX_AddCachedPlayer(plr)
+        if plr and not DFX_PlayerSet[plr] then
+            DFX_PlayerSet[plr] = true
+            DFX_PlayerSnapshot[#DFX_PlayerSnapshot + 1] = plr
+        end
+    end
+    local function DFX_RemoveCachedPlayer(plr)
+        if not DFX_PlayerSet[plr] then return end
+        DFX_PlayerSet[plr] = nil
+        for index = #DFX_PlayerSnapshot, 1, -1 do
+            if DFX_PlayerSnapshot[index] == plr then
+                table.remove(DFX_PlayerSnapshot, index)
+                break
+            end
+        end
+    end
+    local DFX_PlayerAddedConnection = DFX_Players.PlayerAdded:Connect(DFX_AddCachedPlayer)
+    for _, plr in ipairs(DFX_Players:GetPlayers()) do
+        DFX_AddCachedPlayer(plr)
+    end
+
+    local DFX_PartChoiceCache = setmetatable({}, {__mode = "k"})
+    local DFX_WallRayParams = RaycastParams.new()
+    DFX_WallRayParams.FilterType = Enum.RaycastFilterType.Exclude
+    DFX_WallRayParams.IgnoreWater = true
+    local DFX_RestoreExpandedPart -- forward declaration for UI callbacks
+
+    -- Remove stale overlay from a previous run.
+    local DFX_OldOverlay = DFX_PlayerGui:FindFirstChild("DeltaQuickVisualOverlay")
+    if DFX_OldOverlay then
+        pcall(function() DFX_OldOverlay:Destroy() end)
+    end
+
+    -- One overlay for FOV + every ESP element (not one ScreenGui per player).
+    local DFX_Overlay = Instance.new("ScreenGui")
+    DFX_Overlay.Name = "DeltaQuickVisualOverlay"
+    DFX_Overlay.ResetOnSpawn = false
+    DFX_Overlay.IgnoreGuiInset = true
+    DFX_Overlay.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    DFX_Overlay.DisplayOrder = 998
+    DFX_Overlay.Parent = DFX_PlayerGui
+
+    local DFX_Ring = Instance.new("Frame")
+    DFX_Ring.Name = "FOVRing"
+    DFX_Ring.AnchorPoint = Vector2.new(0.5, 0.5)
+    DFX_Ring.Position = UDim2.fromScale(0.5, 0.5)
+    DFX_Ring.Size = UDim2.fromOffset(DFX_State.FovRadius * 2, DFX_State.FovRadius * 2)
+    DFX_Ring.BackgroundTransparency = 1
+    DFX_Ring.BorderSizePixel = 0
+    DFX_Ring.Visible = false
+    DFX_Ring.Parent = DFX_Overlay
+    local DFX_RingCorner = Instance.new("UICorner")
+    DFX_RingCorner.CornerRadius = UDim.new(1, 0)
+    DFX_RingCorner.Parent = DFX_Ring
+    local DFX_RingStroke = Instance.new("UIStroke")
+    DFX_RingStroke.Color = DFX_DefaultColor
+    DFX_RingStroke.Thickness = 1.5
+    DFX_RingStroke.Transparency = 0.05
+    DFX_RingStroke.Parent = DFX_Ring
+
+    local DFX_HKRing = Instance.new("Frame")
+    DFX_HKRing.Name = "SilentAimHKFOVRing"
+    DFX_HKRing.AnchorPoint = Vector2.new(0.5, 0.5)
+    DFX_HKRing.Position = UDim2.fromScale(0.5, 0.5)
+    DFX_HKRing.Size = UDim2.fromOffset(DFX_HKState.FovRadius * 2, DFX_HKState.FovRadius * 2)
+    DFX_HKRing.BackgroundTransparency = 1
+    DFX_HKRing.BorderSizePixel = 0
+    DFX_HKRing.Visible = false
+    DFX_HKRing.Parent = DFX_Overlay
+    local DFX_HKRingCorner = Instance.new("UICorner")
+    DFX_HKRingCorner.CornerRadius = UDim.new(1, 0)
+    DFX_HKRingCorner.Parent = DFX_HKRing
+    local DFX_HKRingStroke = Instance.new("UIStroke")
+    DFX_HKRingStroke.Color = Color3.fromRGB(165, 80, 255)
+    DFX_HKRingStroke.Thickness = 1.5
+    DFX_HKRingStroke.Transparency = 0.1
+    DFX_HKRingStroke.Parent = DFX_HKRing
+
+    -- UI helpers
+    local function DFX_Round(instance, radius)
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, radius or 7)
+        corner.Parent = instance
+        return corner
+    end
+
+    local function DFX_MakeButton(parent, text, size, position, color)
+        local button = Instance.new("TextButton")
+        button.Size = size
+        button.Position = position
+        button.BackgroundColor3 = color or Color3.fromRGB(44, 54, 78)
+        button.BorderSizePixel = 0
+        button.Text = text
+        button.TextColor3 = Color3.new(1, 1, 1)
+        button.TextSize = 11
+        button.Font = Enum.Font.GothamBold
+        button.AutoButtonColor = true
+        button.Parent = parent
+        DFX_Round(button, 7)
+        return button
+    end
+
+    local function DFX_MakePage(parent, name)
+        local page = Instance.new("ScrollingFrame")
+        page.Name = name
+        page.Size = UDim2.new(1, -20, 1, -102)
+        page.Position = UDim2.fromOffset(10, 92)
+        page.BackgroundColor3 = Color3.fromRGB(22, 26, 38)
+        page.BorderSizePixel = 0
+        page.ScrollBarThickness = 3
+        page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        page.CanvasSize = UDim2.new(0, 0, 0, 0)
+        page.Visible = false
+        page.Parent = parent
+        DFX_Round(page, 8)
+
+        local padding = Instance.new("UIPadding")
+        padding.PaddingTop = UDim.new(0, 8)
+        padding.PaddingBottom = UDim.new(0, 8)
+        padding.PaddingLeft = UDim.new(0, 8)
+        padding.PaddingRight = UDim.new(0, 8)
+        padding.Parent = page
+
+        local layout = Instance.new("UIListLayout")
+        layout.Padding = UDim.new(0, 6)
+        layout.SortOrder = Enum.SortOrder.LayoutOrder
+        layout.Parent = page
+        return page
+    end
+
+    local function DFX_AddSection(page, text)
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -4, 0, 24)
+        label.BackgroundTransparency = 1
+        label.Text = text
+        label.TextColor3 = Color3.fromRGB(160, 190, 255)
+        label.TextSize = 11
+        label.Font = Enum.Font.GothamBold
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = page
+        return label
+    end
+
+    local function DFX_AddToggle(page, labelText, readValue, writeValue)
+        local button = DFX_MakeButton(page, "", UDim2.new(1, -4, 0, 34), UDim2.new(), Color3.fromRGB(43, 49, 67))
+        local function refresh()
+            local enabled = readValue()
+            button.Text = labelText .. ": " .. (enabled and "ON" or "OFF")
+            button.BackgroundColor3 = enabled and Color3.fromRGB(44, 115, 88) or Color3.fromRGB(43, 49, 67)
+        end
+        button.Activated:Connect(function()
+            writeValue(not readValue())
+            refresh()
+        end)
+        refresh()
+        return button
+    end
+
+    local function DFX_AddCycle(page, labelText, values, readValue, writeValue)
+        local button = DFX_MakeButton(page, "", UDim2.new(1, -4, 0, 34), UDim2.new(), Color3.fromRGB(43, 49, 67))
+        local function refresh()
+            button.Text = labelText .. ": " .. tostring(readValue()) .. "  (tap to change)"
+        end
+        button.Activated:Connect(function()
+            local current = readValue()
+            local index = 1
+            for i, value in ipairs(values) do
+                if value == current then
+                    index = i
+                    break
+                end
+            end
+            index = (index % #values) + 1
+            writeValue(values[index])
+            refresh()
+        end)
+        refresh()
+        return button
+    end
+
+    local function DFX_AddNumber(page, labelText, readValue, writeValue, minValue, maxValue, integerOnly)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, -4, 0, 38)
+        row.BackgroundColor3 = Color3.fromRGB(35, 41, 57)
+        row.BorderSizePixel = 0
+        row.Parent = page
+        DFX_Round(row, 7)
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -112, 1, 0)
+        label.Position = UDim2.fromOffset(9, 0)
+        label.BackgroundTransparency = 1
+        label.Text = labelText
+        label.TextColor3 = Color3.new(1, 1, 1)
+        label.TextSize = 10
+        label.Font = Enum.Font.GothamSemibold
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = row
+
+        local box = Instance.new("TextBox")
+        box.Size = UDim2.fromOffset(94, 27)
+        box.Position = UDim2.new(1, -102, 0.5, -13)
+        box.BackgroundColor3 = Color3.fromRGB(20, 24, 35)
+        box.BorderSizePixel = 0
+        box.TextColor3 = Color3.new(1, 1, 1)
+        box.PlaceholderColor3 = Color3.fromRGB(145, 150, 165)
+        box.Text = tostring(readValue())
+        box.TextSize = 11
+        box.Font = Enum.Font.Gotham
+        box.ClearTextOnFocus = false
+        box.Parent = row
+        DFX_Round(box, 5)
+
+        box.FocusLost:Connect(function()
+            local value = tonumber(box.Text)
+            if value then
+                if integerOnly then value = math.floor(value) end
+                value = math.clamp(value, minValue, maxValue)
+                writeValue(value)
+            end
+            box.Text = tostring(readValue())
+        end)
+        return box
+    end
+
+    local function DFX_AddTextInput(page, labelText, readValue, writeValue, placeholder)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, -4, 0, 42)
+        row.BackgroundColor3 = Color3.fromRGB(35, 41, 57)
+        row.BorderSizePixel = 0
+        row.Parent = page
+        DFX_Round(row, 7)
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(0.38, -6, 1, 0)
+        label.Position = UDim2.fromOffset(9, 0)
+        label.BackgroundTransparency = 1
+        label.Text = labelText
+        label.TextColor3 = Color3.new(1, 1, 1)
+        label.TextSize = 10
+        label.Font = Enum.Font.GothamSemibold
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = row
+
+        local box = Instance.new("TextBox")
+        box.Size = UDim2.new(0.62, -8, 0, 28)
+        box.Position = UDim2.new(0.38, 0, 0.5, -14)
+        box.BackgroundColor3 = Color3.fromRGB(20, 24, 35)
+        box.BorderSizePixel = 0
+        box.TextColor3 = Color3.new(1, 1, 1)
+        box.PlaceholderColor3 = Color3.fromRGB(145, 150, 165)
+        box.PlaceholderText = placeholder or "comma separated"
+        box.Text = tostring(readValue() or "")
+        box.TextSize = 10
+        box.Font = Enum.Font.Gotham
+        box.ClearTextOnFocus = false
+        box.TextXAlignment = Enum.TextXAlignment.Left
+        box.Parent = row
+        DFX_Round(box, 5)
+
+        box.FocusLost:Connect(function()
+            writeValue(box.Text)
+            box.Text = tostring(readValue() or "")
+        end)
+        return box
+    end
+
+    -- Feature panel, using the Delta Quick visual style.
+    local DFX_Panel = Instance.new("Frame")
+    DFX_Panel.Name = "DeltaQuickAimEspPanel"
+    DFX_Panel.Size = UDim2.new(0.92, 0, 0, 430)
+    DFX_Panel.Position = UDim2.new(0.5, 0, 0.5, 0)
+    DFX_Panel.AnchorPoint = Vector2.new(0.5, 0.5)
+    DFX_Panel.BackgroundColor3 = Color3.fromRGB(18, 20, 29)
+    DFX_Panel.BorderSizePixel = 0
+    DFX_Panel.Visible = false
+    DFX_Panel.Parent = Gui
+    DFX_Round(DFX_Panel, 12)
+    local DFX_PanelLimit = Instance.new("UISizeConstraint")
+    DFX_PanelLimit.MinSize = Vector2.new(280, 370)
+    DFX_PanelLimit.MaxSize = Vector2.new(380, 470)
+    DFX_PanelLimit.Parent = DFX_Panel
+    local DFX_PanelBorder = Instance.new("UIStroke")
+    DFX_PanelBorder.Color = Color3.fromRGB(75, 110, 190)
+    DFX_PanelBorder.Thickness = 1.5
+    DFX_PanelBorder.Parent = DFX_Panel
+
+    local DFX_PanelHeader = Instance.new("Frame")
+    DFX_PanelHeader.Size = UDim2.new(1, 0, 0, 44)
+    DFX_PanelHeader.BackgroundColor3 = Color3.fromRGB(29, 34, 49)
+    DFX_PanelHeader.BorderSizePixel = 0
+    DFX_PanelHeader.Parent = DFX_Panel
+    DFX_PanelHeader.Active = true
+    DFX_Round(DFX_PanelHeader, 12)
+
+    local DFX_PanelTitle = Instance.new("TextLabel")
+    DFX_PanelTitle.Size = UDim2.new(1, -85, 1, 0)
+    DFX_PanelTitle.Position = UDim2.fromOffset(12, 0)
+    DFX_PanelTitle.BackgroundTransparency = 1
+    DFX_PanelTitle.Text = "DELTA | TARGET + HK + ESP"
+    DFX_PanelTitle.TextColor3 = Color3.new(1, 1, 1)
+    DFX_PanelTitle.TextSize = 13
+    DFX_PanelTitle.Font = Enum.Font.GothamBold
+    DFX_PanelTitle.TextXAlignment = Enum.TextXAlignment.Left
+    DFX_PanelTitle.Parent = DFX_PanelHeader
+
+    local DFX_Back = DFX_MakeButton(DFX_PanelHeader, "BACK", UDim2.fromOffset(54, 29), UDim2.new(1, -64, 0, 7), Color3.fromRGB(180, 55, 65))
+    DFX_Back.TextSize = 9
+
+    local DFX_TargetTab = DFX_MakeButton(DFX_Panel, "TARGET", UDim2.new(1/3, -12, 0, 31), UDim2.fromOffset(10, 52), Color3.fromRGB(48, 88, 150))
+    local DFX_HKTab = DFX_MakeButton(DFX_Panel, "HK", UDim2.new(1/3, -12, 0, 31), UDim2.new(1/3, 3, 0, 52), Color3.fromRGB(43, 49, 67))
+    local DFX_EspTab = DFX_MakeButton(DFX_Panel, "ESP", UDim2.new(1/3, -12, 0, 31), UDim2.new(2/3, -4, 0, 52), Color3.fromRGB(43, 49, 67))
+    local DFX_TargetPage = DFX_MakePage(DFX_Panel, "TargetPage")
+    local DFX_HKPage = DFX_MakePage(DFX_Panel, "SilentAimHKPage")
+    local DFX_EspPage = DFX_MakePage(DFX_Panel, "EspPage")
+    DFX_TargetPage.Visible = true
+
+    local function DFX_SelectPanelPage(which)
+        DFX_TargetPage.Visible = which == "Target"
+        DFX_HKPage.Visible = which == "HK"
+        DFX_EspPage.Visible = which == "ESP"
+        DFX_TargetTab.BackgroundColor3 = which == "Target" and Color3.fromRGB(48, 88, 150) or Color3.fromRGB(43, 49, 67)
+        DFX_HKTab.BackgroundColor3 = which == "HK" and Color3.fromRGB(48, 88, 150) or Color3.fromRGB(43, 49, 67)
+        DFX_EspTab.BackgroundColor3 = which == "ESP" and Color3.fromRGB(48, 88, 150) or Color3.fromRGB(43, 49, 67)
+    end
+    DFX_TargetTab.Activated:Connect(function() DFX_SelectPanelPage("Target") end)
+    DFX_HKTab.Activated:Connect(function() DFX_SelectPanelPage("HK") end)
+    DFX_EspTab.Activated:Connect(function() DFX_SelectPanelPage("ESP") end)
+
+    DFX_AddSection(DFX_TargetPage, "HBSS SILENT AIM V3")
+    DFX_AddToggle(DFX_TargetPage, "Silent Aim V3", function() return DFX_State.AimEnabled end, function(v)
+        DFX_State.AimEnabled = v
+        if not v then
+            DFX_RestoreExpandedPart()
+            DFX_State.CurrentTarget = nil
+            DFX_State.CurrentPart = nil
+            DFX_State.HitChanceTarget = nil
+            DFX_State.HitChancePart = nil
+            DFX_State.HitChancePass = false
+        end
+    end)
+    DFX_AddNumber(DFX_TargetPage, "FOV radius (pixels)", function() return DFX_State.FovRadius end, function(v) DFX_State.FovRadius = v end, 20, 600, true)
+    DFX_AddNumber(DFX_TargetPage, "Hit chance (%)", function() return DFX_State.HitChance end, function(v)
+        DFX_State.HitChance = v
+        DFX_State.HitChanceTarget = nil
+        DFX_State.HitChancePart = nil
+    end, 0, 100, true)
+    DFX_AddNumber(DFX_TargetPage, "Max target-part size", function() return DFX_State.MaxHitboxSize end, function(v) DFX_State.MaxHitboxSize = v end, 1, 30, false)
+    DFX_AddCycle(DFX_TargetPage, "Target part", {"Head", "HumanoidRootPart", "Torso", "Both"}, function() return DFX_State.TargetPart end, function(v)
+        DFX_State.TargetPart = v
+        table.clear(DFX_PartChoiceCache)
+        DFX_RestoreExpandedPart()
+        DFX_State.CurrentTarget = nil
+        DFX_State.CurrentPart = nil
+    end)
+    DFX_AddCycle(DFX_TargetPage, "Team target", {"Enemies", "Teams", "All"}, function() return DFX_State.TeamTarget end, function(v) DFX_State.TeamTarget = v end)
+    DFX_AddCycle(DFX_TargetPage, "Target priority", {"Closest", "Lowest Health"}, function() return DFX_State.Priority end, function(v) DFX_State.Priority = v end)
+    DFX_AddToggle(DFX_TargetPage, "Wall check", function() return DFX_State.WallCheck end, function(v) DFX_State.WallCheck = v end)
+    local DFX_TargetNote = Instance.new("TextLabel")
+    DFX_TargetNote.Size = UDim2.new(1, -4, 0, 62)
+    DFX_TargetNote.BackgroundTransparency = 1
+    DFX_TargetNote.Text = "HBSS-style FOV target selection and adaptive target-part sizing. This does not redirect bullets or hook weapon Raycasts. Effectiveness depends on the game and client/server replication."
+    DFX_TargetNote.TextColor3 = Color3.fromRGB(165, 170, 185)
+    DFX_TargetNote.TextSize = 9
+    DFX_TargetNote.TextWrapped = true
+    DFX_TargetNote.Font = Enum.Font.Gotham
+    DFX_TargetNote.Parent = DFX_TargetPage
+
+    DFX_AddSection(DFX_EspPage, "ESP VISUALS")
+    DFX_AddToggle(DFX_EspPage, "ESP master", function() return DFX_State.EspEnabled end, function(v) DFX_State.EspEnabled = v end)
+    DFX_AddToggle(DFX_EspPage, "Highlight ESP", function() return DFX_State.EspHighlight end, function(v) DFX_State.EspHighlight = v end)
+    DFX_AddToggle(DFX_EspPage, "Box ESP", function() return DFX_State.EspBox end, function(v) DFX_State.EspBox = v end)
+    DFX_AddToggle(DFX_EspPage, "Name ESP", function() return DFX_State.EspName end, function(v) DFX_State.EspName = v end)
+    DFX_AddToggle(DFX_EspPage, "Health ESP", function() return DFX_State.EspHealth end, function(v) DFX_State.EspHealth = v end)
+    DFX_AddToggle(DFX_EspPage, "Head dot ESP", function() return DFX_State.EspHeadDot end, function(v) DFX_State.EspHeadDot = v end)
+    DFX_AddToggle(DFX_EspPage, "Color by health", function() return DFX_State.EspHealthColor end, function(v) DFX_State.EspHealthColor = v end)
+    DFX_AddCycle(DFX_EspPage, "ESP team target", {"Enemies", "Teams", "All"}, function() return DFX_State.EspTeamTarget end, function(v) DFX_State.EspTeamTarget = v end)
+    DFX_AddNumber(DFX_EspPage, "ESP max distance", function() return DFX_State.EspMaxDistance end, function(v) DFX_State.EspMaxDistance = v end, 100, 10000, true)
+
+    DFX_AddSection(DFX_HKPage, "SILENT AIM (HK) | HOOK SETTINGS")
+    DFX_AddToggle(DFX_HKPage, "Silent Aim HK", function() return DFX_HKState.Enabled end, function(v)
+        DFX_HKState.Enabled = v
+        if not v then
+            DFX_HKState.CurrentPlayer = nil
+            DFX_HKState.CurrentPart = nil
+        end
+    end)
+    DFX_AddToggle(DFX_HKPage, "Hook Workspace:Raycast", function() return DFX_HKState.Methods.Raycast end, function(v) DFX_HKState.Methods.Raycast = v end)
+    DFX_AddToggle(DFX_HKPage, "Hook RemoteEvent:FireServer", function() return DFX_HKState.Methods.FireServer end, function(v) DFX_HKState.Methods.FireServer = v end)
+    DFX_AddToggle(DFX_HKPage, "Hook RemoteFunction:InvokeServer", function() return DFX_HKState.Methods.InvokeServer end, function(v) DFX_HKState.Methods.InvokeServer = v end)
+    DFX_AddToggle(DFX_HKPage, "Hook Mouse.Hit / Mouse.Target", function() return DFX_HKState.Methods.MouseHit end, function(v) DFX_HKState.Methods.MouseHit = v end)
+    DFX_AddCycle(DFX_HKPage, "HK target part", {"Head", "HumanoidRootPart", "Torso"}, function() return DFX_HKState.TargetPart end, function(v) DFX_HKState.TargetPart = v end)
+    DFX_AddCycle(DFX_HKPage, "HK team target", {"Enemies", "Teams", "All"}, function() return DFX_HKState.TeamTarget end, function(v) DFX_HKState.TeamTarget = v end)
+    DFX_AddCycle(DFX_HKPage, "HK priority", {"Closest", "Closest To Crosshair", "Lowest Health"}, function() return DFX_HKState.Priority end, function(v) DFX_HKState.Priority = v end)
+    DFX_AddToggle(DFX_HKPage, "HK wall check", function() return DFX_HKState.WallCheck end, function(v) DFX_HKState.WallCheck = v end)
+    DFX_AddToggle(DFX_HKPage, "360 degree target mode", function() return DFX_HKState.ThreeSixtyMode end, function(v) DFX_HKState.ThreeSixtyMode = v end)
+    DFX_AddToggle(DFX_HKPage, "Show HK FOV circle", function() return DFX_HKState.FovVisible end, function(v) DFX_HKState.FovVisible = v end)
+    DFX_AddToggle(DFX_HKPage, "Bullet teleport option", function() return DFX_HKState.BulletTeleport end, function(v) DFX_HKState.BulletTeleport = v end)
+    DFX_AddToggle(DFX_HKPage, "Wallbang argument option", function() return DFX_HKState.Wallbang end, function(v) DFX_HKState.Wallbang = v end)
+    DFX_AddNumber(DFX_HKPage, "HK FOV radius", function() return DFX_HKState.FovRadius end, function(v) DFX_HKState.FovRadius = v end, 20, 600, true)
+    DFX_AddNumber(DFX_HKPage, "HK target range", function() return DFX_HKState.TargetRange end, function(v) DFX_HKState.TargetRange = v end, 25, 5000, true)
+    DFX_AddNumber(DFX_HKPage, "HK hit chance (%)", function() return DFX_HKState.HitChance end, function(v) DFX_HKState.HitChance = v end, 0, 100, true)
+    DFX_AddNumber(DFX_HKPage, "HK headshot chance (%)", function() return DFX_HKState.HeadshotChance end, function(v) DFX_HKState.HeadshotChance = v end, 0, 100, true)
+    DFX_AddNumber(DFX_HKPage, "HK prediction (seconds)", function() return DFX_HKState.Prediction end, function(v) DFX_HKState.Prediction = v end, 0, 0.5, false)
+    DFX_AddTextInput(DFX_HKPage, "Remote name filters", function() return DFX_HKState.RemoteNames end, function(v) DFX_HKState.RemoteNames = v end, "hit, bullet, projectile")
+    local DFX_HKStatus = Instance.new("TextLabel")
+    DFX_HKStatus.Size = UDim2.new(1, -4, 0, 44)
+    DFX_HKStatus.BackgroundTransparency = 1
+    DFX_HKStatus.Text = "HK hook status: initializing"
+    DFX_HKStatus.TextColor3 = Color3.fromRGB(165, 170, 185)
+    DFX_HKStatus.TextSize = 9
+    DFX_HKStatus.TextWrapped = true
+    DFX_HKStatus.Font = Enum.Font.Gotham
+    DFX_HKStatus.Parent = DFX_HKPage
+
+    -- Drag panel by its header (touch + mouse).
+    local DFX_Drag = nil
+    DFX_PanelHeader.InputBegan:Connect(function(input)
+        local inputType = input.UserInputType
+        if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
+            DFX_Drag = {Input = input, Start = input.Position, Position = DFX_Panel.Position}
+        end
+    end)
+    local DFX_DragInputChanged = DFX_UIS.InputChanged:Connect(function(input)
+        if not DFX_Drag then return end
+        local isMouse = DFX_Drag.Input.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement
+        local isTouch = DFX_Drag.Input.UserInputType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch
+        if not (isMouse or isTouch) then return end
+        local delta = input.Position - DFX_Drag.Start
+        DFX_Panel.Position = UDim2.new(
+            DFX_Drag.Position.X.Scale, DFX_Drag.Position.X.Offset + delta.X,
+            DFX_Drag.Position.Y.Scale, DFX_Drag.Position.Y.Offset + delta.Y
+        )
+    end)
+    local DFX_DragInputEnded = DFX_UIS.InputEnded:Connect(function(input)
+        if DFX_Drag and input == DFX_Drag.Input then
+            DFX_Drag = nil
+        end
+    end)
+
+    -- Add an entry button to Delta Quick's existing header; do not replace its emote UI.
+    pcall(function()
+        Title.Size = UDim2.new(1, -176, 1, 0)
+    end)
+    local DFX_HeaderButton = DFX_MakeButton(Header, "AIM / HK", UDim2.fromOffset(66, 30), UDim2.new(1, -112, 0, 7), Color3.fromRGB(48, 88, 150))
+    DFX_HeaderButton.TextSize = 9
+    local DFX_FloatingOpen = DFX_MakeButton(Gui, "AIM / HK", UDim2.fromOffset(86, 34), UDim2.new(0, 12, 0.5, 42), Color3.fromRGB(48, 88, 150))
+    DFX_FloatingOpen.Visible = false
+    DFX_FloatingOpen.ZIndex = 100
+
+    local function DFX_OpenPanel()
+        Main.Visible = false
+        Open.Visible = false
+        DFX_FloatingOpen.Visible = false
+        DFX_Panel.Visible = true
+    end
+    local function DFX_ReturnToEmotes()
+        DFX_Panel.Visible = false
+        Main.Visible = true
+        Open.Visible = false
+        DFX_FloatingOpen.Visible = false
+    end
+    DFX_HeaderButton.Activated:Connect(DFX_OpenPanel)
+    DFX_FloatingOpen.Activated:Connect(DFX_OpenPanel)
+    DFX_Back.Activated:Connect(DFX_ReturnToEmotes)
+    Close.Activated:Connect(function()
+        DFX_FloatingOpen.Visible = true
+    end)
+    Open.Activated:Connect(function()
+        DFX_FloatingOpen.Visible = false
+    end)
+
+    -- =========================================================
+    -- SILENT AIM V3 (HBSS_Old target-part sizing method)
+    -- This is not projectile/Raycast redirection. It performs the
+    -- original HBSS-style FOV target scan and adaptive part sizing.
+    -- =========================================================
+    local function DFX_GetCharacter(plr)
+        return plr and plr.Character or nil
+    end
+
+    local function DFX_GetHumanoid(char)
+        return char and char:FindFirstChildOfClass("Humanoid") or nil
+    end
+
+    local function DFX_IsTeammate(plr)
+        if not plr or plr == DFX_LocalPlayer then return false end
+        if DFX_LocalPlayer.Neutral or plr.Neutral then return false end
+        return DFX_LocalPlayer.Team ~= nil
+            and plr.Team ~= nil
+            and DFX_LocalPlayer.Team == plr.Team
+    end
+
+    local function DFX_PassesTeam(plr, mode)
+        local teammate = DFX_IsTeammate(plr)
+        if mode == "Teams" then return teammate end
+        if mode == "All" then return true end
+        return not teammate
+    end
+
+    local function DFX_GetTargetPart(plr, char)
+        if not char then return nil end
+        local mode = DFX_State.TargetPart
+        if mode == "HumanoidRootPart" then
+            return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+        elseif mode == "Torso" then
+            return char:FindFirstChild("UpperTorso")
+                or char:FindFirstChild("Torso")
+                or char:FindFirstChild("HumanoidRootPart")
+        elseif mode == "Both" then
+            local cached = DFX_PartChoiceCache[plr]
+            if cached and cached.Parent == char then
+                return cached
+            end
+            local root = char:FindFirstChild("HumanoidRootPart")
+            local head = char:FindFirstChild("Head")
+            local chosen
+            if math.random(1, 100) <= 85 then
+                chosen = root or head
+            else
+                chosen = head or root
+            end
+            DFX_PartChoiceCache[plr] = chosen
+            return chosen
+        end
+        return char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    end
+
+    local function DFX_PassesWallCheck(char, targetPosition, camera)
+        if not DFX_State.WallCheck then return true end
+        if not char or not targetPosition or not camera then return false end
+        local origin = camera.CFrame.Position
+        local direction = targetPosition - origin
+        if direction.Magnitude < 0.01 then return true end
+
+        local localCharacter = DFX_LocalPlayer.Character
+        DFX_WallRayParams.FilterDescendantsInstances = localCharacter and {localCharacter} or {}
+        local result = DFX_Workspace:Raycast(origin, direction, DFX_WallRayParams)
+        return result == nil or result.Instance:IsDescendantOf(char)
+    end
+
+    DFX_RestoreExpandedPart = function()
+        local saved = DFX_State.OriginalPart
+        if saved and saved.Part and saved.Part.Parent then
+            pcall(function()
+                saved.Part.Size = saved.Size
+            end)
+        end
+        DFX_State.OriginalPart = nil
+    end
+
+    local function DFX_ApplyExpandedPart(part, targetDiameter)
+        if not part or not part:IsA("BasePart") or not part.Parent then
+            DFX_RestoreExpandedPart()
+            return
+        end
+
+        local saved = DFX_State.OriginalPart
+        if saved and saved.Part ~= part then
+            DFX_RestoreExpandedPart()
+            saved = nil
+        end
+        if not saved then
+            saved = {Part = part, Size = part.Size}
+            DFX_State.OriginalPart = saved
+        end
+
+        local diameter = math.clamp(
+            tonumber(targetDiameter) or 1,
+            0.05,
+            math.clamp(tonumber(DFX_State.MaxHitboxSize) or 12, 1, 30)
+        )
+        local desired = Vector3.new(diameter, diameter, diameter)
+        local alpha = math.clamp(tonumber(DFX_State.SizeSmoothing) or 0.65, 0.1, 1)
+        local nextSize = part.Size:Lerp(desired, alpha)
+        if (part.Size - nextSize).Magnitude > 0.02 then
+            pcall(function()
+                part.Size = nextSize
+            end)
+        end
+    end
+
+    local function DFX_CalculateHBSSDiameter(best, camera)
+        local viewportHeight = math.max(1, camera.ViewportSize.Y)
+        local fovRadius = math.clamp(tonumber(DFX_State.FovRadius) or 120, 20, 600)
+        local halfVerticalFov = math.rad(camera.FieldOfView) * 0.5
+        local angle = (fovRadius / (viewportHeight * 0.5)) * halfVerticalFov
+        angle = math.clamp(angle, 0, math.rad(35))
+
+        -- Same FOV-to-world-size relationship used in HBSS_Old, but
+        -- use the known FOV radius directly instead of 16 projection samples.
+        local worldDiameter = 2 * best.WorldDistance * math.tan(angle)
+        local screenScale
+        if best.ScreenDistance <= 1 then
+            screenScale = 1
+        else
+            screenScale = best.ScreenDistance / math.max(1, fovRadius)
+        end
+        local diameter = worldDiameter * screenScale
+        local maxSize = math.clamp(tonumber(DFX_State.MaxHitboxSize) or 12, 1, 30)
+        return math.clamp(diameter, 0.05, maxSize)
+    end
+
+    local DFX_ScanTargets -- shared V3 + HK target traversal, defined after HK visibility helpers
+
+    -- =========================================================
+    -- SILENT AIM HK (ported as an independent feature from HBSS_New)
+    -- Uses the same local UI/targeting environment; V3 remains independent.
+    -- Hooks are pass-through while disabled and only process selected methods.
+    -- =========================================================
+    local DFX_HKWallParams = RaycastParams.new()
+    DFX_HKWallParams.FilterType = Enum.RaycastFilterType.Exclude
+    DFX_HKWallParams.IgnoreWater = true
+    local DFX_HKMouse = DFX_LocalPlayer:GetMouse()
+    local DFX_HK_LastTargetPart = nil
+    local DFX_HK_InternalRaycast = false
+
+    local function DFX_HKRefreshRemoteTokens()
+        local tokens = {}
+        for token in string.gmatch(string.lower(tostring(DFX_HKState.RemoteNames or "")), "[^,%s]+") do
+            if #token > 0 and #token <= 48 then
+                tokens[#tokens + 1] = token
+                if #tokens >= 16 then break end
+            end
+        end
+        DFX_HKState.RemoteNameTokens = tokens
+    end
+
+    local function DFX_HKRemoteMatches(remote)
+        if not remote or not remote.Name then return false end
+        local name = string.lower(remote.Name)
+        for _, token in ipairs(DFX_HKState.RemoteNameTokens) do
+            if string.find(name, token, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function DFX_HKGetPart(plr, char)
+        if not char then return nil end
+        local selected
+        if DFX_HKState.TargetPart == "Random" then
+            if math.random(1, 100) <= DFX_HKState.HeadshotChance then
+                selected = char:FindFirstChild("Head")
+            else
+                selected = char:FindFirstChild("HumanoidRootPart")
+                    or char:FindFirstChild("UpperTorso")
+                    or char:FindFirstChild("Torso")
+            end
+        else
+            selected = char:FindFirstChild(DFX_HKState.TargetPart)
+            if not selected and DFX_HKState.TargetPart == "Torso" then
+                selected = char:FindFirstChild("UpperTorso")
+                    or char:FindFirstChild("Torso")
+            end
+        end
+        if not selected then selected = char:FindFirstChild("Head") end
+        if not selected then selected = char:FindFirstChild("HumanoidRootPart") end
+        return selected
+    end
+
+    local function DFX_HKVisible(char, position, camera)
+        if not DFX_HKState.WallCheck then return true end
+        if not char or not position or not camera then return false end
+        local origin = camera.CFrame.Position
+        local direction = position - origin
+        if direction.Magnitude < 0.01 then return true end
+        local localChar = DFX_LocalPlayer.Character
+        DFX_HKWallParams.FilterDescendantsInstances = localChar and {localChar} or {}
+        DFX_HK_InternalRaycast = true
+        local ok, result = pcall(function()
+            return DFX_Workspace:Raycast(origin, direction, DFX_HKWallParams)
+        end)
+        DFX_HK_InternalRaycast = false
+        if not ok then return false end
+        return result == nil or result.Instance:IsDescendantOf(char)
+    end
+
+    DFX_ScanTargets = function(camera, scanV3, scanHK)
+        if not camera or (not scanV3 and not scanHK) then return end
+
+        local viewport = camera.ViewportSize
+        local center = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+        local cameraPosition = camera.CFrame.Position
+
+        local v3Active = scanV3 and DFX_State.AimEnabled
+        local hkActive = scanHK and DFX_HKState.Enabled
+
+        local v3Radius = math.clamp(tonumber(DFX_State.FovRadius) or 120, 20, 600)
+        local hkRadius = math.clamp(tonumber(DFX_HKState.FovRadius) or 100, 20, 600)
+        local hkMaxRange = math.clamp(tonumber(DFX_HKState.TargetRange) or 500, 25, 5000)
+
+        local bestV3, bestV3Metric = nil, math.huge
+        local bestHKPlayer, bestHKPart, bestHKMetric = nil, nil, math.huge
+
+        -- One traversal handles both target selectors. Character and Humanoid
+        -- lookups are shared; team, FOV, part, priority, and wall checks stay independent.
+        for _, plr in ipairs(DFX_PlayerSnapshot) do
+            if plr ~= DFX_LocalPlayer then
+                local char = DFX_GetCharacter(plr)
+                local humanoid = DFX_GetHumanoid(char)
+                if char and humanoid and humanoid.Health > 0 then
+                    if v3Active and DFX_PassesTeam(plr, DFX_State.TeamTarget) then
+                        local part = DFX_GetTargetPart(plr, char)
+                        if part and part:IsA("BasePart") then
+                            local screen, onScreen = camera:WorldToViewportPoint(part.Position)
+                            if onScreen and screen.Z > 0 then
+                                local screenDistance = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+                                if screenDistance <= v3Radius
+                                    and DFX_PassesWallCheck(char, part.Position, camera) then
+                                    local worldDistance = (part.Position - cameraPosition).Magnitude
+                                    local metric = worldDistance
+                                    if DFX_State.Priority == "Lowest Health" then
+                                        metric = humanoid.Health
+                                    end
+                                    if metric < bestV3Metric then
+                                        bestV3Metric = metric
+                                        bestV3 = {
+                                            Player = plr,
+                                            Character = char,
+                                            Humanoid = humanoid,
+                                            Part = part,
+                                            ScreenDistance = screenDistance,
+                                            WorldDistance = worldDistance,
+                                        }
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    if hkActive and DFX_PassesTeam(plr, DFX_HKState.TeamTarget) then
+                        local part = DFX_HKGetPart(plr, char)
+                        if part and part:IsA("BasePart") then
+                            local worldDistance = (part.Position - cameraPosition).Magnitude
+                            if worldDistance <= hkMaxRange then
+                                local screen, onScreen = camera:WorldToViewportPoint(part.Position)
+                                local screenDistance = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+                                local inAimArea = DFX_HKState.ThreeSixtyMode
+                                    or (onScreen and screen.Z > 0 and screenDistance <= hkRadius)
+                                if inAimArea and DFX_HKVisible(char, part.Position, camera) then
+                                    local metric
+                                    if DFX_HKState.Priority == "Lowest Health" then
+                                        metric = humanoid.Health
+                                    elseif DFX_HKState.Priority == "Closest To Crosshair" and not DFX_HKState.ThreeSixtyMode then
+                                        metric = screenDistance
+                                    else
+                                        metric = worldDistance
+                                    end
+                                    if metric < bestHKMetric then
+                                        bestHKMetric = metric
+                                        bestHKPlayer, bestHKPart = plr, part
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if scanV3 then
+            local nextTarget = bestV3 and bestV3.Player or nil
+            local nextPart = bestV3 and bestV3.Part or nil
+            if DFX_State.CurrentTarget ~= nextTarget
+                or DFX_State.CurrentPart ~= nextPart
+                or DFX_State.HitChanceTarget ~= nextTarget
+                or DFX_State.HitChancePart ~= nextPart then
+                DFX_RestoreExpandedPart()
+                DFX_State.CurrentTarget = nextTarget
+                DFX_State.CurrentPart = nextPart
+                DFX_State.HitChanceTarget = nextTarget
+                DFX_State.HitChancePart = nextPart
+                local chance = math.clamp(tonumber(DFX_State.HitChance) or 100, 0, 100)
+                DFX_State.HitChancePass = math.random(1, 100) <= chance
+            end
+
+            if not bestV3 or not nextTarget or not nextPart then
+                DFX_RestoreExpandedPart()
+                DFX_State.CurrentTarget = nil
+                DFX_State.CurrentPart = nil
+                DFX_State.HitChanceTarget = nil
+                DFX_State.HitChancePart = nil
+                DFX_State.HitChancePass = false
+            elseif DFX_State.HitChancePass then
+                local diameter = DFX_CalculateHBSSDiameter(bestV3, camera)
+                DFX_ApplyExpandedPart(nextPart, diameter)
+            else
+                DFX_RestoreExpandedPart()
+            end
+        end
+
+        if scanHK then
+            DFX_HKState.CurrentPlayer = bestHKPlayer
+            DFX_HKState.CurrentPart = bestHKPart
+        end
+    end
+
+    local function DFX_HKPredictedPosition(part)
+        if not part or not part.Parent then return nil end
+        local position = part.Position
+        local prediction = math.clamp(tonumber(DFX_HKState.Prediction) or 0, 0, 0.5)
+        if prediction > 0 then
+            local velocity = part.AssemblyLinearVelocity
+            position = position + velocity * prediction
+        end
+        return position
+    end
+
+    local function DFX_HKHitChancePass()
+        local chance = math.clamp(tonumber(DFX_HKState.HitChance) or 100, 0, 100)
+        if DFX_HKState.ThreeSixtyMode then return true end
+        return chance >= 100 or (chance > 0 and math.random(1, 100) <= chance)
+    end
+
+    local function DFX_HKIsVectorTable(value)
+        if type(value) ~= "table" then return false end
+        return (rawget(value, "X") ~= nil or rawget(value, "x") ~= nil)
+            and (rawget(value, "Y") ~= nil or rawget(value, "y") ~= nil)
+            and (rawget(value, "Z") ~= nil or rawget(value, "z") ~= nil)
+    end
+
+    local function DFX_HKVecFromTable(value)
+        return Vector3.new(
+            tonumber(rawget(value, "X") or rawget(value, "x")) or 0,
+            tonumber(rawget(value, "Y") or rawget(value, "y")) or 0,
+            tonumber(rawget(value, "Z") or rawget(value, "z")) or 0
+        )
+    end
+
+    local function DFX_HKCloneVectorTable(value, vector)
+        local copy = {}
+        for key, item in pairs(value) do
+            local lowerKey = type(key) == "string" and string.lower(key) or key
+            if lowerKey == "x" then copy[key] = vector.X
+            elseif lowerKey == "y" then copy[key] = vector.Y
+            elseif lowerKey == "z" then copy[key] = vector.Z
+            else copy[key] = item end
+        end
+        return copy
+    end
+
+    local DFX_HKDirectionKeys = {direction=true, lookvector=true, dir=true, aimdirection=true}
+    local DFX_HKOriginKeys = {origin=true, start=true, startpos=true, startposition=true, muzzleposition=true}
+    local DFX_HKHitKeys = {hitposition=true, hitpos=true, endposition=true, endpos=true, targetposition=true}
+    local DFX_HKWallKeys = {hitthroughwall=true, ignorewalls=true, wallbang=true, penetrate=true}
+
+    local function DFX_HKRewriteValue(value, keyHint, targetPosition, hitPart, depth, visited)
+        if depth > 5 then return value end
+        local valueType = typeof(value)
+        if valueType == "Vector3" then
+            if DFX_HKDirectionKeys[keyHint] then
+                local delta = targetPosition - value
+                return delta.Magnitude > 0.001 and delta.Unit or value
+            elseif DFX_HKOriginKeys[keyHint] then
+                if DFX_HKState.BulletTeleport then
+                    local delta = targetPosition - value
+                    if delta.Magnitude > 2 then return targetPosition - delta.Unit * 2 end
+                end
+                return value
+            elseif DFX_HKHitKeys[keyHint] then
+                return targetPosition
+            end
+            return value
+        elseif valueType == "CFrame" then
+            if DFX_HKOriginKeys[keyHint] then
+                if DFX_HKState.BulletTeleport then
+                    local delta = targetPosition - value.Position
+                    if delta.Magnitude > 2 then return CFrame.new(targetPosition - delta.Unit * 2) end
+                end
+                return value
+            elseif DFX_HKHitKeys[keyHint] then
+                return CFrame.new(targetPosition)
+            elseif DFX_HKDirectionKeys[keyHint] or keyHint == nil then
+                return CFrame.lookAt(value.Position, targetPosition)
+            end
+            return value
+        elseif valueType == "Ray" then
+            local origin = value.Origin
+            if DFX_HKState.BulletTeleport then
+                local delta = targetPosition - origin
+                if delta.Magnitude > 2 then origin = targetPosition - delta.Unit * 2 end
+            end
+            local delta = targetPosition - origin
+            if delta.Magnitude > 0.001 then return Ray.new(origin, delta.Unit * 1000) end
+            return value
+        elseif valueType == "table" then
+            if DFX_HKIsVectorTable(value) then
+                if DFX_HKHitKeys[keyHint] then
+                    return DFX_HKCloneVectorTable(value, targetPosition)
+                elseif DFX_HKDirectionKeys[keyHint] then
+                    local delta = targetPosition - DFX_HKVecFromTable(value)
+                    if delta.Magnitude > 0.001 then return DFX_HKCloneVectorTable(value, delta.Unit) end
+                elseif DFX_HKOriginKeys[keyHint] and DFX_HKState.BulletTeleport then
+                    local origin = DFX_HKVecFromTable(value)
+                    local delta = targetPosition - origin
+                    if delta.Magnitude > 2 then return DFX_HKCloneVectorTable(value, targetPosition - delta.Unit * 2) end
+                end
+                return value
+            end
+            if visited[value] then return value end
+            visited[value] = true
+            local copy, hasDirection, hasHitPosition, hasHitPart = {}, false, false, false
+            for key, item in pairs(value) do
+                local lowerKey = type(key) == "string" and string.lower(key) or key
+                copy[key] = DFX_HKRewriteValue(item, lowerKey, targetPosition, hitPart, depth + 1, visited)
+                if DFX_HKDirectionKeys[lowerKey] then hasDirection = true end
+                if DFX_HKHitKeys[lowerKey] then hasHitPosition = true end
+                if lowerKey == "hitpart" or lowerKey == "target" then hasHitPart = true end
+            end
+            if hasDirection then
+                if not hasHitPosition then copy.hitPosition = targetPosition end
+                if not hasHitPart then copy.hitPart = hitPart end
+            end
+            if DFX_HKState.Wallbang then
+                for key in pairs(copy) do
+                    local lowerKey = type(key) == "string" and string.lower(key) or key
+                    if DFX_HKWallKeys[lowerKey] then copy[key] = true end
+                end
+            end
+            visited[value] = nil
+            return copy
+        end
+        return value
+    end
+
+    local function DFX_HKInstallHooks()
+        local hookMeta = hookmetamethod
+        local wrapClosure = newcclosure or function(fn) return fn end
+        local getMethod = getnamecallmethod
+        if type(hookMeta) ~= "function" or type(getMethod) ~= "function" then
+            DFX_HKState.HookReady = false
+            DFX_HKState.HookStatus = "Executor missing hookmetamethod or getnamecallmethod" 
+            return
+        end
+
+        local oldNamecall
+        local installed, installError = pcall(function()
+            oldNamecall = hookMeta(game, "__namecall", wrapClosure(function(self, ...)
+                local method = getMethod()
+                if not DFX_HKState.Enabled or DFX_HK_InternalRaycast then
+                    return oldNamecall(self, ...)
+                end
+                if checkcaller and checkcaller() then
+                    return oldNamecall(self, ...)
+                end
+
+                local selectedPart = DFX_HKState.CurrentPart
+                if not selectedPart or not selectedPart.Parent or not DFX_HKHitChancePass() then
+                    return oldNamecall(self, ...)
+                end
+                local targetPosition = DFX_HKPredictedPosition(selectedPart)
+                if not targetPosition then return oldNamecall(self, ...) end
+
+                if method == "Raycast" and DFX_HKState.Methods.Raycast and self == DFX_Workspace then
+                    local origin, direction = ...
+                    if typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" then
+                        return oldNamecall(self, ...)
+                    end
+                    local delta = targetPosition - origin
+                    if delta.Magnitude < 0.001 then return oldNamecall(self, ...) end
+                    if DFX_HKState.BulletTeleport and delta.Magnitude > 2 then
+                        local newOrigin = targetPosition - delta.Unit * 2
+                        return oldNamecall(self, newOrigin, delta.Unit * (delta.Magnitude + 2), select(3, ...))
+                    end
+                    return oldNamecall(self, origin, delta.Unit * direction.Magnitude, select(3, ...))
+                end
+
+                local remoteMethodEnabled = (method == "FireServer" and DFX_HKState.Methods.FireServer)
+                    or (method == "InvokeServer" and DFX_HKState.Methods.InvokeServer)
+                if remoteMethodEnabled then
+                    local className = typeof(self) == "Instance" and self.ClassName or ""
+                    if className ~= "RemoteEvent" and className ~= "UnreliableRemoteEvent" and className ~= "RemoteFunction" then
+                        return oldNamecall(self, ...)
+                    end
+                    if not DFX_HKRemoteMatches(self) then return oldNamecall(self, ...) end
+
+                    local arguments = table.pack(self, ...)
+                    local target = selectedPart
+                    for index = 2, arguments.n do
+                        local item = arguments[index]
+                        local itemType = typeof(item)
+                        if itemType == "table" then
+                            arguments[index] = DFX_HKRewriteValue(item, nil, targetPosition, target, 0, {})
+                        elseif itemType == "Vector3" or itemType == "CFrame" or itemType == "Ray" then
+                            arguments[index] = DFX_HKRewriteValue(item, "direction", targetPosition, target, 0, {})
+                        end
+                    end
+                    return oldNamecall(unpack(arguments, 1, arguments.n))
+                end
+                return oldNamecall(self, ...)
+            end))
+        end)
+
+        if not installed then
+            DFX_HKState.HookReady = false
+            DFX_HKState.HookStatus = "Namecall hook install failed: " .. tostring(installError)
+            return
+        end
+
+        -- Mouse.Hit interception is optional and stays pass-through unless enabled in the HK tab.
+        local oldIndex
+        local indexInstalled, indexError = pcall(function()
+            oldIndex = hookMeta(game, "__index", wrapClosure(function(self, key)
+                if not DFX_HKState.Enabled or not DFX_HKState.Methods.MouseHit
+                    or self ~= DFX_HKMouse or (checkcaller and checkcaller()) then
+                    return oldIndex(self, key)
+                end
+                local part = DFX_HKState.CurrentPart
+                if not part or not part.Parent then return oldIndex(self, key) end
+                if key == "Target" then return part end
+                if key == "TargetFilter" then return nil end
+                local camera = DFX_Workspace.CurrentCamera
+                local position = DFX_HKPredictedPosition(part)
+                if not camera or not position then return oldIndex(self, key) end
+                if key == "X" or key == "Y" then
+                    local screen = camera:WorldToViewportPoint(position)
+                    return key == "X" and screen.X or screen.Y
+                end
+                local origin = camera.CFrame.Position
+                local delta = position - origin
+                if delta.Magnitude < 0.001 then return oldIndex(self, key) end
+                if key == "Hit" then return CFrame.lookAt(position, position + delta.Unit) end
+                if key == "UnitRay" then return Ray.new(origin, delta.Unit) end
+                return oldIndex(self, key)
+            end))
+        end)
+
+        DFX_HKState.HookReady = true
+        if indexInstalled then
+            DFX_HKState.HookStatus = "Ready | Raycast / Remote hooks installed; Mouse.Hit optional"
+        else
+            DFX_HKState.HookStatus = "Ready | Namecall hook installed; Mouse.Hit hook unavailable: " .. tostring(indexError)
+        end
+    end
+
+    DFX_HKRefreshRemoteTokens()
+    DFX_HKState.LastRemoteNames = DFX_HKState.RemoteNames
+    DFX_HKInstallHooks()
+    DFX_HKStatus.Text = "HK hook status: " .. DFX_HKState.HookStatus .. " | Hotkey: R"
+
+    local DFX_HKInputConnection = DFX_UIS.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed or DFX_UIS:GetFocusedTextBox() then return end
+        if input.KeyCode == DFX_HKState.Hotkey then
+            DFX_HKState.Enabled = not DFX_HKState.Enabled
+            if not DFX_HKState.Enabled then
+                DFX_HKState.CurrentPlayer = nil
+                DFX_HKState.CurrentPart = nil
+            end
+        end
+    end)
+
+    -- ESP objects: one shared ScreenGui and one shared update loop.
+    local function DFX_CreateEspObject(plr)
+        local holder = Instance.new("Frame")
+        holder.Name = "ESP_" .. plr.UserId
+        holder.BackgroundTransparency = 1
+        holder.BorderSizePixel = 0
+        holder.Size = UDim2.fromOffset(1, 1)
+        holder.Visible = false
+        holder.Parent = DFX_Overlay
+
+        local box = Instance.new("Frame")
+        box.Name = "Box"
+        box.BackgroundTransparency = 1
+        box.BorderSizePixel = 0
+        box.Visible = false
+        box.Parent = holder
+        local boxStroke = Instance.new("UIStroke")
+        boxStroke.Thickness = 1.4
+        boxStroke.Color = DFX_EspColor
+        boxStroke.Parent = box
+
+        local name = Instance.new("TextLabel")
+        name.Name = "Name"
+        name.BackgroundTransparency = 1
+        name.Size = UDim2.fromOffset(220, 18)
+        name.AnchorPoint = Vector2.new(0.5, 1)
+        name.TextColor3 = Color3.new(1, 1, 1)
+        name.TextStrokeColor3 = Color3.new(0, 0, 0)
+        name.TextStrokeTransparency = 0.15
+        name.Font = Enum.Font.GothamBold
+        name.TextSize = 11
+        name.Visible = false
+        name.Parent = holder
+
+        local healthBg = Instance.new("Frame")
+        healthBg.Name = "HealthBG"
+        healthBg.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+        healthBg.BackgroundTransparency = 0.2
+        healthBg.BorderSizePixel = 0
+        healthBg.Visible = false
+        healthBg.Parent = holder
+        local healthFill = Instance.new("Frame")
+        healthFill.Name = "HealthFill"
+        healthFill.AnchorPoint = Vector2.new(0, 1)
+        healthFill.Position = UDim2.new(0, 0, 1, 0)
+        healthFill.Size = UDim2.new(1, 0, 1, 0)
+        healthFill.BackgroundColor3 = Color3.fromRGB(70, 230, 110)
+        healthFill.BorderSizePixel = 0
+        healthFill.Parent = healthBg
+
+        local headDot = Instance.new("Frame")
+        headDot.Name = "HeadDot"
+        headDot.Size = UDim2.fromOffset(6, 6)
+        headDot.AnchorPoint = Vector2.new(0.5, 0.5)
+        headDot.BackgroundColor3 = DFX_EspColor
+        headDot.BorderSizePixel = 0
+        headDot.Visible = false
+        headDot.Parent = holder
+        DFX_Round(headDot, 6)
+
+        local data = {Holder = holder, Box = box, BoxStroke = boxStroke, Name = name, HealthBG = healthBg, HealthFill = healthFill, HeadDot = headDot, Highlight = nil, Character = nil}
+        DFX_EspObjects[plr] = data
+        return data
+    end
+
+    local function DFX_HideEsp(data)
+        if not data then return end
+        data.Holder.Visible = false
+        data.Box.Visible = false
+        data.Name.Visible = false
+        data.HealthBG.Visible = false
+        data.HeadDot.Visible = false
+        if data.Highlight then
+            pcall(function() data.Highlight.Enabled = false end)
+        end
+    end
+
+    local function DFX_RemoveEsp(plr)
+        local data = DFX_EspObjects[plr]
+        if not data then return end
+        if data.Highlight then pcall(function() data.Highlight:Destroy() end) end
+        if data.Holder then pcall(function() data.Holder:Destroy() end) end
+        DFX_EspObjects[plr] = nil
+        local char = plr and plr.Character
+        local oldHighlight = char and char:FindFirstChild("DeltaQuickVisualHighlight")
+        if oldHighlight then pcall(function() oldHighlight:Destroy() end) end
+    end
+
+    local function DFX_HealthColor(ratio)
+        ratio = math.clamp(ratio, 0, 1)
+        return Color3.new(1 - ratio, ratio, 0.05)
+    end
+
+    local function DFX_UpdateEspPlayer(plr, camera)
+        local data = DFX_EspObjects[plr]
+        if not DFX_State.EspEnabled then
+            if data then DFX_HideEsp(data) end
+            return
+        end
+        data = data or DFX_CreateEspObject(plr)
+        if not camera or plr == DFX_LocalPlayer or not DFX_PassesTeam(plr, DFX_State.EspTeamTarget) then
+            DFX_HideEsp(data)
+            return
+        end
+
+        local char = plr.Character
+        local humanoid = DFX_GetHumanoid(char)
+        local head = char and char:FindFirstChild("Head")
+        local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))
+        if not (char and char.Parent and humanoid and humanoid.Health > 0 and head and root) then
+            DFX_HideEsp(data)
+            return
+        end
+
+        local distance = (camera.CFrame.Position - root.Position).Magnitude
+        if distance > DFX_State.EspMaxDistance then
+            DFX_HideEsp(data)
+            return
+        end
+
+        if DFX_State.EspHighlight then
+            if data.Highlight and (data.Character ~= char or data.Highlight.Parent ~= char) then
+                pcall(function() data.Highlight:Destroy() end)
+                data.Highlight = nil
+            end
+            if not data.Highlight then
+                local highlight = Instance.new("Highlight")
+                highlight.Name = "DeltaQuickVisualHighlight"
+                highlight.Adornee = char
+                highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                highlight.FillTransparency = 0.62
+                highlight.OutlineTransparency = 0
+                highlight.Parent = char
+                data.Highlight = highlight
+            end
+            data.Highlight.Enabled = true
+        elseif data.Highlight then
+            data.Highlight.Enabled = false
+        end
+        data.Character = char
+
+        local topWorld = head.Position + Vector3.new(0, math.max(0.2, head.Size.Y * 0.5 + 0.15), 0)
+        local bottomWorld = root.Position - Vector3.new(0, 2.6, 0)
+        local top, topOn = camera:WorldToViewportPoint(topWorld)
+        local bottom, bottomOn = camera:WorldToViewportPoint(bottomWorld)
+        local headScreen, headOn = camera:WorldToViewportPoint(head.Position)
+        if top.Z <= 0 or bottom.Z <= 0 or not (topOn or bottomOn or headOn) then
+            DFX_HideEsp(data)
+            return
+        end
+
+        local height = math.clamp(math.abs(bottom.Y - top.Y), 6, 420)
+        local width = math.clamp(height * 0.52, 5, 220)
+        local centerX = (top.X + bottom.X) * 0.5
+        local topY = math.min(top.Y, bottom.Y)
+        local healthRatio = 1
+        if humanoid.MaxHealth > 0 then
+            healthRatio = math.clamp(humanoid.Health / humanoid.MaxHealth, 0, 1)
+        end
+
+        local color = DFX_State.CurrentTarget == plr and DFX_TargetColor or DFX_EspColor
+        local healthColor = DFX_HealthColor(healthRatio)
+        local displayColor = DFX_State.EspHealthColor and healthColor or color
+
+        data.Holder.Visible = true
+        data.Name.Visible = DFX_State.EspName
+        if DFX_State.EspName then
+            data.Name.Text = string.format("%s  [%d HP]", plr.DisplayName or plr.Name, math.floor(humanoid.Health))
+            data.Name.TextColor3 = displayColor
+            data.Name.Position = UDim2.fromOffset(centerX, topY - 3)
+        end
+
+        data.Box.Visible = DFX_State.EspBox
+        if DFX_State.EspBox then
+            data.Box.Position = UDim2.fromOffset(centerX - width * 0.5, topY)
+            data.Box.Size = UDim2.fromOffset(width, height)
+            data.BoxStroke.Color = displayColor
+        end
+
+        data.HealthBG.Visible = DFX_State.EspHealth
+        if DFX_State.EspHealth then
+            data.HealthBG.Position = UDim2.fromOffset(centerX + width * 0.5 + 4, topY)
+            data.HealthBG.Size = UDim2.fromOffset(4, height)
+            data.HealthFill.Size = UDim2.new(1, 0, healthRatio, 0)
+            data.HealthFill.BackgroundColor3 = healthColor
+        end
+
+        data.HeadDot.Visible = DFX_State.EspHeadDot and headOn and headScreen.Z > 0
+        if data.HeadDot.Visible then
+            data.HeadDot.Position = UDim2.fromOffset(headScreen.X, headScreen.Y)
+            data.HeadDot.BackgroundColor3 = displayColor
+        end
+
+        if data.Highlight then
+            data.Highlight.FillColor = displayColor
+            data.Highlight.OutlineColor = Color3.new(1, 1, 1)
+        end
+    end
+
+    local function DFX_UpdateEsp(camera)
+        for _, plr in ipairs(DFX_PlayerSnapshot) do
+            if plr ~= DFX_LocalPlayer then
+                local ok = pcall(DFX_UpdateEspPlayer, plr, camera)
+                if not ok and DFX_EspObjects[plr] then
+                    DFX_HideEsp(DFX_EspObjects[plr])
+                end
+            end
+        end
+    end
+
+    local DFX_PlayerRemovingConnection = DFX_Players.PlayerRemoving:Connect(function(plr)
+        DFX_RemoveCachedPlayer(plr)
+        if DFX_State.CurrentTarget == plr then
+            DFX_RestoreExpandedPart()
+            DFX_State.CurrentTarget = nil
+            DFX_State.CurrentPart = nil
+            DFX_State.HitChanceTarget = nil
+            DFX_State.HitChancePart = nil
+        end
+        if DFX_HKState.CurrentPlayer == plr then
+            DFX_HKState.CurrentPlayer = nil
+            DFX_HKState.CurrentPart = nil
+        end
+        DFX_PartChoiceCache[plr] = nil
+        DFX_RemoveEsp(plr)
+    end)
+
+    local DFX_LastViewportX, DFX_LastViewportY = nil, nil
+    local DFX_LastV3Radius, DFX_LastHKRadius = nil, nil
+    local DFX_LastV3Visible, DFX_LastHKVisible = nil, nil
+    local DFX_LastV3Targeted, DFX_LastHKTargeted, DFX_LastHKStatusText = nil, nil, nil
+
+    local DFX_RenderConnection = DFX_RunService.RenderStepped:Connect(function()
+        if not DFX_Alive then return end
+        local camera = DFX_Workspace.CurrentCamera
+        if not camera then
+            if DFX_Ring.Visible then DFX_Ring.Visible = false end
+            if DFX_HKRing.Visible then DFX_HKRing.Visible = false end
+            -- Force visibility to be re-applied when a camera becomes available again.
+            DFX_LastV3Visible = nil
+            DFX_LastHKVisible = nil
+            return
+        end
+
+        local viewport = camera.ViewportSize
+        if DFX_LastViewportX ~= viewport.X or DFX_LastViewportY ~= viewport.Y then
+            DFX_LastViewportX, DFX_LastViewportY = viewport.X, viewport.Y
+            local centerPosition = UDim2.fromOffset(viewport.X * 0.5, viewport.Y * 0.5)
+            DFX_Ring.Position = centerPosition
+            DFX_HKRing.Position = centerPosition
+        end
+        if DFX_LastV3Radius ~= DFX_State.FovRadius then
+            DFX_LastV3Radius = DFX_State.FovRadius
+            DFX_Ring.Size = UDim2.fromOffset(DFX_State.FovRadius * 2, DFX_State.FovRadius * 2)
+        end
+        if DFX_LastHKRadius ~= DFX_HKState.FovRadius then
+            DFX_LastHKRadius = DFX_HKState.FovRadius
+            DFX_HKRing.Size = UDim2.fromOffset(DFX_HKState.FovRadius * 2, DFX_HKState.FovRadius * 2)
+        end
+        local v3Visible = DFX_State.AimEnabled
+        if DFX_LastV3Visible ~= v3Visible then
+            DFX_LastV3Visible = v3Visible
+            DFX_Ring.Visible = v3Visible
+        end
+        local hkVisible = DFX_HKState.Enabled and DFX_HKState.FovVisible and not DFX_HKState.ThreeSixtyMode
+        if DFX_LastHKVisible ~= hkVisible then
+            DFX_LastHKVisible = hkVisible
+            DFX_HKRing.Visible = hkVisible
+        end
+
+        local now = os.clock()
+        if DFX_HKState.RemoteNames ~= DFX_HKState.LastRemoteNames then
+            DFX_HKRefreshRemoteTokens()
+            DFX_HKState.LastRemoteNames = DFX_HKState.RemoteNames
+        end
+        local scanV3 = DFX_State.AimEnabled and (now - DFX_LastTargetScan >= DFX_TargetScanInterval)
+        local scanHK = DFX_HKState.Enabled and (now - DFX_HKState.LastTargetScan >= DFX_HKState.TargetScanInterval)
+        if scanV3 or scanHK then
+            if scanV3 then DFX_LastTargetScan = now end
+            if scanHK then DFX_HKState.LastTargetScan = now end
+            pcall(DFX_ScanTargets, camera, scanV3, scanHK)
+        end
+
+        if not DFX_State.AimEnabled and (DFX_State.CurrentTarget or DFX_State.OriginalPart) then
+            DFX_RestoreExpandedPart()
+            DFX_State.CurrentTarget = nil
+            DFX_State.CurrentPart = nil
+            DFX_State.HitChanceTarget = nil
+            DFX_State.HitChancePart = nil
+            DFX_State.HitChancePass = false
+        end
+        if not DFX_HKState.Enabled then
+            DFX_HKState.CurrentPlayer = nil
+            DFX_HKState.CurrentPart = nil
+        end
+
+        local v3Targeted = DFX_State.CurrentTarget ~= nil
+        if DFX_LastV3Targeted ~= v3Targeted then
+            DFX_LastV3Targeted = v3Targeted
+            DFX_RingStroke.Color = v3Targeted and DFX_TargetColor or DFX_DefaultColor
+        end
+        local hkTargeted = DFX_HKState.CurrentPart ~= nil
+        if DFX_LastHKTargeted ~= hkTargeted then
+            DFX_LastHKTargeted = hkTargeted
+            DFX_HKRingStroke.Color = hkTargeted and DFX_TargetColor or DFX_DefaultColor
+        end
+        local hkStatusText = "HK hook status: " .. DFX_HKState.HookStatus .. " | Target: " .. (DFX_HKState.CurrentPlayer and DFX_HKState.CurrentPlayer.Name or "none")
+        if DFX_LastHKStatusText ~= hkStatusText then
+            DFX_LastHKStatusText = hkStatusText
+            DFX_HKStatus.Text = hkStatusText
+        end
+
+        if now - DFX_LastEspUpdate >= DFX_EspUpdateInterval then
+            DFX_LastEspUpdate = now
+            DFX_UpdateEsp(camera)
+        end
+    end)
+
+    -- If the base Delta GUI is destroyed or rerun, restore modified parts and clean overlays.
+    Gui.Destroying:Connect(function()
+        DFX_Alive = false
+        pcall(function() DFX_RenderConnection:Disconnect() end)
+        pcall(function() DFX_PlayerAddedConnection:Disconnect() end)
+        pcall(function() DFX_PlayerRemovingConnection:Disconnect() end)
+        pcall(function() DFX_DragInputChanged:Disconnect() end)
+        pcall(function() DFX_DragInputEnded:Disconnect() end)
+        DFX_RestoreExpandedPart()
+        DFX_State.CurrentTarget = nil
+        DFX_State.CurrentPart = nil
+        DFX_HKState.Enabled = false
+        pcall(function() DFX_HKInputConnection:Disconnect() end)
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+        table.clear(DFX_PartChoiceCache)
+        for plr in pairs(DFX_EspObjects) do
+            DFX_RemoveEsp(plr)
+        end
+        if DFX_Overlay and DFX_Overlay.Parent then
+            pcall(function() DFX_Overlay:Destroy() end)
+        end
+    end)
+
+    print("[Delta Quick V4.1] Shared V3/HK scan + cached players + throttled ESP loaded")
+end
