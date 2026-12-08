@@ -1,0 +1,1330 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+local Chess = ReplicatedStorage:WaitForChild("Chess")
+local Client = ReplicatedStorage:WaitForChild("ChessClient")
+local Engine = require(Chess:WaitForChild("Engine"))
+local Bot = require(Chess:WaitForChild("Bot"))
+local App = require(Client:WaitForChild("App"))
+
+local GENV = getgenv()
+local function stateKey()
+	local h = 5381
+	local s = tostring(LocalPlayer.UserId) .. "|nx7"
+	for i = 1, #s do h = (h * 33 + string.byte(s, i)) % 4294967296 end
+	return string.format("gx_%08x", h)
+end
+local KEY = stateKey()
+local prevHandle = GENV[KEY]
+if type(prevHandle) == "table" and type(prevHandle.teardown) == "function" then pcall(prevHandle.teardown) end
+local handle = {}
+GENV[KEY] = handle
+
+local OPENING_BOOK = {
+	[""] = "e2e4",
+	["e2e4"] = "e7e5", ["d2d4"] = "g8f6", ["c2c4"] = "e7e5", ["g1f3"] = "d7d5",
+	["e2e4 e7e5"] = "g1f3", ["e2e4 c7c5"] = "g1f3", ["e2e4 e7e6"] = "d2d4", ["e2e4 c7c6"] = "d2d4",
+	["d2d4 g8f6"] = "c2c4", ["d2d4 d7d5"] = "c2c4",
+	["e2e4 e7e5 g1f3"] = "b8c6", ["e2e4 c7c5 g1f3"] = "d7d6",
+	["e2e4 e7e5 g1f3 b8c6"] = "f1b5", ["e2e4 c7c5 g1f3 d7d6"] = "d2d4",
+	["d2d4 g8f6 c2c4"] = "e7e6", ["d2d4 d7d5 c2c4"] = "e7e6",
+	["e2e4 e7e5 g1f3 b8c6 f1b5"] = "a7a6", ["e2e4 c7c5 g1f3 d7d6 d2d4"] = "c5d4",
+	["d2d4 g8f6 c2c4 e7e6"] = "g1f3", ["d2d4 d7d5 c2c4 e7e6"] = "b1c3",
+	["e2e4 e7e5 g1f3 b8c6 f1b5 a7a6"] = "b5a4", ["e2e4 c7c5 g1f3 d7d6 d2d4 c5d4"] = "f3d4",
+	["d2d4 g8f6 c2c4 e7e6 g1f3"] = "d7d5", ["d2d4 d7d5 c2c4 e7e6 b1c3"] = "g8f6",
+	["e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4"] = "g8f6", ["e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4"] = "g8f6",
+	["d2d4 g8f6 c2c4 e7e6 g1f3 d7d5"] = "b1c3", ["d2d4 d7d5 c2c4 e7e6 b1c3 g8f6"] = "c1g5",
+	["e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6"] = "e1g1", ["e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6"] = "b1c3",
+}
+
+local CFG = {
+	DEPTH = 16, SECONDS = 0.8, CHILD_DEPTH = 7, CHILD_SECONDS = 0.05, RANK_BUDGET = 0.6,
+	VK_SHIFT = 160, PROMO = { q = 5, r = 4, b = 3, n = 2 },
+	ARROW_1 = Color3.fromRGB(106, 190, 90), ARROW_2 = Color3.fromRGB(96, 156, 240), ARROW_3 = Color3.fromRGB(240, 200, 70),
+	DELAY_MIN = 0, DELAY_MAX = 20, DELAY_STEP = 0.5,
+	ELO_MIN = 400, ELO_MAX = 3200, ELO_STEP = 100,
+	DETECT_OPENING_PLY = 8, DETECT_MIN_MOVES = 6,
+	CRIT_WINPROB = 0.06, WINPROB_SCALE = 400, INACC_CP = 40,
+	MAX_AUTO_FAILS = 6, MIN_THINK = 0.35,
+	ENGINE_SECONDS_OPTIONS = { 0.5, 0.8, 1.5, 3, 5, 8 }, ENGINE_DEPTH_OPTIONS = { 12, 16, 20, 24, 30 },
+	TIMING_FORCED = 0.15, TIMING_OPENING = 0.5, TIMING_BUSY = 1.2,
+	TIMING_OBVIOUS_WP = 0.20, TIMING_OBVIOUS = 0.5, TIMING_CLOSE_WP = 0.01, TIMING_CLOSE = 1.3,
+	OPP_BLEND = 0.5, OPP_SAMPLES = 5, OPP_MAX = 120,
+	SELF_WINDOW = 12, SELF_MIN_MOVES = 6, SELF_MATCH_CAP = 0.65, SELF_MAX_LOSS_WP = 0.02,
+	ACCEPT_CHECK_SECONDS = 0.4, ACCEPT_RESCAN_SECONDS = 5, ACCEPT_PRESS_COOLDOWN = 2.5,
+	CONFIG_DIR = "NexusUtility", CONFIG_PATH = "NexusUtility/config.json", CONFIG_VERSION = 1,
+	RESTORE_ACTIONS = false, SAVE_DEBOUNCE = 1,
+}
+local PRESETS = {
+	legit = { mode = "elo", elo = 1500, noise = 0.32, blunder = 0.06, delayMin = 5, delayMax = 10, seconds = 0.8, depth = 16, matchOpp = true },
+	rage = { mode = "best", elo = 1800, noise = 0, blunder = 0, delayMin = 0.5, delayMax = 1.5, seconds = 0.8, depth = 16, matchOpp = false },
+	max = { mode = "best", elo = 1800, noise = 0, blunder = 0, delayMin = 0.5, delayMax = 1.5, seconds = 3, depth = 24, matchOpp = false },
+}
+local TIME_CONTROLS = {
+	standard = { label = "Standard", maxSeconds = math.huge, maxDepth = math.huge, offSeconds = CFG.SECONDS, offDepth = CFG.DEPTH, rankMine = true, rankOpp = true, delayScale = 1, tick = 0.12 },
+	blitz = { label = "Blitz", maxSeconds = 1, maxDepth = 20, offSeconds = 0.3, offDepth = 10, rankMine = false, rankOpp = true, delayScale = 0.3, tick = 0.06 },
+	bullet = { label = "Bullet", maxSeconds = 0.35, maxDepth = 14, rankMine = false, rankOpp = false, delayScale = 0.1, tick = 0.03 },
+}
+
+local function isFiniteNumber(v) return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge end
+local function roundTo(v, step) return math.floor(v / step + 0.5) * step end
+local function numLabel(v) return string.format("%g", v) end
+local function sameMove(a, b) return type(a) == "string" and type(b) == "string" and string.lower(a) == string.lower(b) end
+local function winProb(cp) return 1 / (1 + math.exp(-cp / CFG.WINPROB_SCALE)) end
+local function nearestOption(list, v)
+	local best, bestDist = list[1], math.huge
+	for _, o in ipairs(list) do
+		local d = math.abs(o - v)
+		if d < bestDist then best, bestDist = o, d end
+	end
+	return best
+end
+local function normLabel(t)
+	local s = string.lower(tostring(t or ""))
+	s = string.gsub(s, "<[^>]+>", "")
+	s = string.gsub(s, "^%s+", "")
+	s = string.gsub(s, "%s+$", "")
+	return s
+end
+local function normalizeDelay(lo, hi)
+	lo = math.clamp(lo, CFG.DELAY_MIN, CFG.DELAY_MAX); hi = math.clamp(hi, CFG.DELAY_MIN, CFG.DELAY_MAX)
+	if hi < lo then lo, hi = hi, lo end
+	lo = roundTo(lo, CFG.DELAY_STEP); hi = roundTo(hi, CFG.DELAY_STEP)
+	if hi - lo < CFG.DELAY_STEP then
+		hi = lo + CFG.DELAY_STEP
+		if hi > CFG.DELAY_MAX then hi = CFG.DELAY_MAX; lo = hi - CFG.DELAY_STEP end
+	end
+	return lo, hi
+end
+
+local styleValues, timeValues = { custom = true }, {}
+for name in pairs(PRESETS) do styleValues[name] = true end
+for name in pairs(TIME_CONTROLS) do timeValues[name] = true end
+
+local SCHEMA = {
+	SHOW_ARROW = { kind = "bool", default = true },
+	HUMANIZE = { kind = "bool", default = true },
+	DETECT = { kind = "bool", default = true },
+	AUTOSAVE = { kind = "bool", default = true },
+	SMART_TIMING = { kind = "bool", default = true },
+	MATCH_OPP = { kind = "bool", default = true },
+	SELF_CHECK = { kind = "bool", default = true },
+	AUTO = { kind = "bool", default = false, action = true },
+	AUTOACCEPT = { kind = "bool", default = false, action = true },
+	MODE = { kind = "enum", default = "elo", values = { best = true, elo = true } },
+	STYLE = { kind = "enum", default = "custom", values = styleValues },
+	TIME_CONTROL = { kind = "enum", default = "standard", values = timeValues },
+	BOT_COLOR = { kind = "enum", default = "white", values = { white = true, black = true } },
+	PRESS_SIGNAL = { kind = "enum", default = "MouseButton1Click", values = { MouseButton1Click = true, Activated = true, MouseButton1Down = true, MouseButton1Up = true } },
+	ELO = { kind = "number", default = 1500, min = CFG.ELO_MIN, max = CFG.ELO_MAX, step = CFG.ELO_STEP },
+	NOISE = { kind = "number", default = 0.32, min = 0, max = 1 },
+	BLUNDER = { kind = "number", default = 0.06, min = 0, max = 1 },
+	DELAY_MIN = { kind = "number", default = 5, min = CFG.DELAY_MIN, max = CFG.DELAY_MAX, step = CFG.DELAY_STEP },
+	DELAY_MAX = { kind = "number", default = 10, min = CFG.DELAY_MIN, max = CFG.DELAY_MAX, step = CFG.DELAY_STEP },
+	ENGINE_SECONDS = { kind = "nearest", default = CFG.SECONDS, options = CFG.ENGINE_SECONDS_OPTIONS },
+	ENGINE_DEPTH = { kind = "nearest", default = CFG.DEPTH, options = CFG.ENGINE_DEPTH_OPTIONS },
+	BOT_NAME = { kind = "text", default = "jasper", maxLength = 64 },
+	ACCEPT_TEXTS = { kind = "list", default = { "accept" }, maxItems = 16, maxLength = 64 },
+}
+local DEFAULTS, TOGGLE_KEYS = {}, {}
+for key, spec in pairs(SCHEMA) do
+	DEFAULTS[key] = spec.default
+	if spec.kind == "bool" then table.insert(TOGGLE_KEYS, key) end
+end
+
+local function coerce(spec, v)
+	local kind = spec.kind
+	if kind == "bool" then
+		if type(v) == "boolean" then return v end
+	elseif kind == "enum" then
+		if type(v) == "string" and spec.values[v] then return v end
+	elseif kind == "number" then
+		if isFiniteNumber(v) then
+			if spec.step then v = roundTo(v, spec.step) end
+			return math.clamp(v, spec.min, spec.max)
+		end
+	elseif kind == "nearest" then
+		if isFiniteNumber(v) then return nearestOption(spec.options, v) end
+	elseif kind == "text" then
+		if type(v) == "string" and v ~= "" and #v <= spec.maxLength then return v end
+	elseif kind == "list" then
+		if type(v) == "table" then
+			local list = {}
+			for i = 1, math.min(#v, spec.maxItems) do
+				local item = v[i]
+				if type(item) == "string" and #item <= spec.maxLength then
+					local label = normLabel(item)
+					if label ~= "" then table.insert(list, label) end
+				end
+			end
+			if #list > 0 then return list end
+		end
+	end
+	return nil
+end
+local function sanitizeConfig(raw)
+	local out = {}
+	if type(raw) ~= "table" then return out end
+	for key, spec in pairs(SCHEMA) do
+		if not spec.action or CFG.RESTORE_ACTIONS then
+			local v = coerce(spec, raw[key])
+			if v ~= nil then out[key] = v end
+		end
+	end
+	if out.DELAY_MIN ~= nil and out.DELAY_MAX ~= nil then
+		out.DELAY_MIN, out.DELAY_MAX = normalizeDelay(out.DELAY_MIN, out.DELAY_MAX)
+	else
+		out.DELAY_MIN, out.DELAY_MAX = nil, nil
+	end
+	return out
+end
+
+local function fsFn(name) local f = GENV[name]; if type(f) == "function" then return f end; return nil end
+local function readConfigFile()
+	local isfileF, readF = fsFn("isfile"), fsFn("readfile")
+	if not isfileF or not readF then return nil, "executor has no isfile/readfile" end
+	local okExists, exists = pcall(isfileF, CFG.CONFIG_PATH)
+	if not okExists or not exists then return nil, nil end
+	local okRead, text = pcall(readF, CFG.CONFIG_PATH)
+	if not okRead or type(text) ~= "string" then return nil, "could not read " .. CFG.CONFIG_PATH end
+	local okJson, raw = pcall(function() return HttpService:JSONDecode(text) end)
+	if not okJson or type(raw) ~= "table" then
+		local write = fsFn("writefile")
+		if write then pcall(write, CFG.CONFIG_PATH .. ".bad", text) end
+		return nil, "config is not valid JSON (copy kept as config.json.bad)"
+	end
+	return sanitizeConfig(raw), nil
+end
+
+local RUNTIME = {}
+local cfgDirtyAt = nil
+local function touchConfig() if RUNTIME.AUTOSAVE then cfgDirtyAt = os.clock() end end
+for key, default in pairs(DEFAULTS) do RUNTIME[key] = default end
+local savedConfig, configError = readConfigFile()
+if savedConfig then for key, value in pairs(savedConfig) do RUNTIME[key] = value end end
+local function activeTC() return TIME_CONTROLS[RUNTIME.TIME_CONTROL] or TIME_CONTROLS.standard end
+
+local ARROW_KEYS = { "rc1", "rc2", "rc3" }
+local S = {
+	ply = -1, sessionId = nil, best = nil, san = nil, score = 0, depth = 0, book = false,
+	second = nil, third = nil, secondSan = nil, thirdSan = nil,
+	legalCount = 0, humanMove = nil, turnStart = 0, delayBase = 0, gapWp = nil,
+	turnPly = nil, turnSid = nil, lastPlyAt = 0, oppDelays = {}, oppMedian = nil, rankPending = false,
+	busy = false, thinkAt = 0, retryAt = 0, status = "loading", drawn = {},
+}
+local D = {
+	counted = 0, m1 = 0, cplSum = 0, cplCount = 0,
+	critCounted = 0, critMatch1 = 0, pending = nil, log = {},
+}
+local Own = { hits = {} }
+
+local teardowns = {}
+handle.teardown = function()
+	for i = #teardowns, 1, -1 do pcall(teardowns[i]) end
+	table.clear(teardowns)
+end
+local LIVE = _G.STATE
+local function alive()
+	if GENV[KEY] ~= handle then return false end
+	if typeof(LIVE) == "table" and type(LIVE.alive) == "function" then return LIVE.alive() end
+	return true
+end
+local function cleanup(fn)
+	if typeof(LIVE) == "table" and type(LIVE.onCleanup) == "function" then LIVE.onCleanup(fn) end
+	table.insert(teardowns, fn)
+end
+
+local function clearArrows()
+	local board = App.board
+	if not board or type(board.setArrow) ~= "function" then return end
+	for _, key in ARROW_KEYS do pcall(function() board:setArrow(key, nil); board:setTint(key, nil) end) end
+	S.drawn = {}
+end
+local function drawArrow(key, uci, color, tint)
+	if S.drawn[key] == uci then return end
+	local board = App.board; if not board then return end
+	local from = Engine.algToIndex64(uci:sub(1, 2)); local to = Engine.algToIndex64(uci:sub(3, 4))
+	if not from or not to then return end
+	pcall(function() board:setArrow(key, from, to, color, 0.12); if tint then board:setTint(key, to, color, 0.26) end end)
+	S.drawn[key] = uci
+end
+
+local function buildEngine(startFen, moves)
+	local engine = Engine.new(startFen)
+	for _, uci in ipairs(moves) do local mv = engine:moveFromUci(uci); if not mv then return nil end; engine:play(mv) end
+	return engine
+end
+local function sanOf(engine, uci)
+	if not engine or not uci then return nil end
+	local want = string.lower(uci)
+	for _, mv in engine:legalMoves() do local u = engine:moveToUci(mv); if u and string.lower(u) == want then return engine:moveToSan(mv) end end
+	return nil
+end
+local function analyseBest(startFen, moves, seconds, depth)
+	local ok, res = pcall(Bot.analyse, startFen, moves, seconds, depth)
+	if ok and type(res) == "table" then return res end
+	return nil
+end
+
+local function rankMoves(startFen, moves, wantSid, wantPly, bestUci)
+	local engine = buildEngine(startFen, moves); if not engine then return nil end
+	local curFen = engine:getFen(); local moverSign = engine.side
+	local cand = {}
+	for _, mv in engine:legalMoves() do
+		local uci = engine:moveToUci(mv)
+		local san = engine:moveToSan(mv)
+		local pri = 1
+		if bestUci and sameMove(uci, bestUci) then pri = 3
+		elseif string.find(san, "[x+#=]") then pri = 2 end
+		cand[#cand + 1] = { uci = uci, san = san, pri = pri }
+	end
+	table.sort(cand, function(a, b)
+		if a.pri ~= b.pri then return a.pri > b.pri end
+		return a.uci < b.uci
+	end)
+	local deadline = os.clock() + CFG.RANK_BUDGET
+	local scored = {}
+	for i, c in ipairs(cand) do
+		if i > 3 and os.clock() >= deadline then break end
+		task.wait()
+		if not alive() then return nil end
+		local live = App.session
+		if not live or live.id ~= wantSid then return nil end
+		if #live.ucis ~= wantPly and not RUNTIME.DETECT then return nil end
+		local child = Engine.new(curFen)
+		local childMove = child:moveFromUci(c.uci)
+		if childMove and pcall(function() child:play(childMove) end) then
+			local okA, cres = pcall(Bot.analyse, child:getFen(), {}, CFG.CHILD_SECONDS, CFG.CHILD_DEPTH)
+			if okA and type(cres) == "table" then
+				table.insert(scored, { uci = c.uci, san = c.san, score = (tonumber(cres.score) or 0) * moverSign })
+			end
+		end
+	end
+	table.sort(scored, function(a, b) return a.score > b.score end)
+	return scored
+end
+local function pickAlternatives(ranked, best)
+	local picks = {}
+	for _, r in ipairs(ranked) do
+		if not sameMove(r.uci, best) then
+			table.insert(picks, r)
+			if #picks == 2 then break end
+		end
+	end
+	return picks[1], picks[2]
+end
+local function computeHumanMove(startFen, moves, best)
+	if RUNTIME.MODE == "elo" then
+		local ok, uci = pcall(Bot.think, startFen, table.clone(moves), {
+			rating = RUNTIME.ELO, noise = RUNTIME.NOISE, blunder = RUNTIME.BLUNDER,
+			time = math.min(0.6, activeTC().maxSeconds), depth = math.min(14, activeTC().maxDepth),
+		})
+		if ok and type(uci) == "string" then return uci end
+	end
+	return best
+end
+
+local function tapInput()
+	if not RUNTIME.HUMANIZE then return end
+	if type(keyclick) ~= "function" then return end
+	if type(isrbxactive) == "function" and not isrbxactive() then return end
+	pcall(keyclick, CFG.VK_SHIFT)
+end
+local function playUci(uci)
+	local session = App.session
+	if not session or session.over then return false, "no game" end
+	if not session:isMyTurn() then return false, "not your turn" end
+	local from = Engine.algToIndex64(uci:sub(1, 2)); local to = Engine.algToIndex64(uci:sub(3, 4))
+	if not from or not to then return false, "bad uci" end
+	local promo = CFG.PROMO[uci:sub(5, 5)] or 0
+	local before = #session.ucis
+	local function moved() return #session.ucis > before end
+	local function waitMoved(seconds)
+		local t0 = os.clock()
+		while not moved() and os.clock() - t0 < seconds do task.wait(0.02) end
+	end
+	tapInput()
+	local ok1, err1 = pcall(App.onBoardMove, from, to, promo, nil)
+	waitMoved(0.6)
+	local ok2, err2 = true, nil
+	if not moved() then
+		ok2, err2 = pcall(App.playMove, uci)
+		waitMoved(0.6)
+	end
+	if moved() then return true, uci end
+	if not ok1 then return false, "onBoardMove error: " .. tostring(err1) end
+	if not ok2 then return false, "playMove error: " .. tostring(err2) end
+	return false, "move rejected (no error thrown)"
+end
+
+local function noteOpponentDelay(d)
+	if not isFiniteNumber(d) or d < 0.05 or d > CFG.OPP_MAX then return end
+	table.insert(S.oppDelays, d)
+	while #S.oppDelays > CFG.OPP_SAMPLES do table.remove(S.oppDelays, 1) end
+	local sorted = table.clone(S.oppDelays); table.sort(sorted)
+	S.oppMedian = sorted[math.ceil(#sorted / 2)]
+end
+local function sampleDelay()
+	local lo = math.min(RUNTIME.DELAY_MIN, RUNTIME.DELAY_MAX); local hi = math.max(RUNTIME.DELAY_MIN, RUNTIME.DELAY_MAX)
+	local base = (hi - lo < 0.2) and lo or (lo + (math.random() + math.random()) * 0.5 * (hi - lo))
+	if RUNTIME.MATCH_OPP and S.oppMedian then
+		local target = math.clamp(S.oppMedian * (0.6 + 0.8 * math.random()), lo, CFG.DELAY_MAX)
+		base = base * (1 - CFG.OPP_BLEND) + target * CFG.OPP_BLEND
+	end
+	return base * activeTC().delayScale
+end
+local function timingFactor()
+	if not RUNTIME.SMART_TIMING or not S.best then return 1 end
+	if S.legalCount <= 1 then return CFG.TIMING_FORCED end
+	local f = 1
+	if S.ply <= CFG.DETECT_OPENING_PLY then f = CFG.TIMING_OPENING end
+	if S.legalCount > 30 then f *= CFG.TIMING_BUSY end
+	if S.gapWp then
+		if S.gapWp >= CFG.TIMING_OBVIOUS_WP then f *= CFG.TIMING_OBVIOUS
+		elseif S.gapWp <= CFG.TIMING_CLOSE_WP then f *= CFG.TIMING_CLOSE end
+	end
+	return f
+end
+local function retime()
+	if RUNTIME.STYLE == "max" and S.ply <= CFG.DETECT_OPENING_PLY then
+		S.thinkAt = S.turnStart + math.random(15, 30) / 100
+	else
+		local floor = math.min(CFG.MIN_THINK, RUNTIME.DELAY_MIN, RUNTIME.DELAY_MAX) * activeTC().delayScale
+		S.thinkAt = S.turnStart + math.max(floor, S.delayBase * timingFactor())
+	end
+end
+local function startTurnClock()
+	S.turnStart = os.clock(); S.delayBase = sampleDelay(); S.thinkAt = S.turnStart + S.delayBase
+end
+
+local setAuto
+local playing = false
+local autoFailures, failStreak = 0, 0
+local function autopilotTick(session, ply)
+	if playing or not RUNTIME.AUTO or session.over or not session:isMyTurn() then return end
+	if session.viewPly ~= ply then S.status = "auto paused: not viewing the latest move"; return end
+	if S.busy then return end
+	if S.rankPending and os.clock() < S.thinkAt + 2 then return end
+	local uci = S.humanMove
+	if type(uci) ~= "string" then return end
+	local wait = S.thinkAt - os.clock()
+	if wait > 0 then S.status = string.format("auto: playing in %.1fs", wait); return end
+	playing = true
+	task.spawn(function()
+		local okRun, err = pcall(function()
+			if not (alive() and App.session == session and not session.over and session:isMyTurn()) then return end
+			local ok, info = playUci(uci)
+			if ok then
+				autoFailures = 0; failStreak = 0
+				S.status = "auto played " .. tostring(info)
+				return
+			end
+			autoFailures += 1; failStreak += 1
+			S.status = "auto: " .. tostring(info)
+			S.thinkAt = os.clock() + 1.5
+			if autoFailures >= 3 then autoFailures = 0; S.ply = -1 end
+			if failStreak >= CFG.MAX_AUTO_FAILS then
+				failStreak = 0
+				setAuto(false)
+				S.status = "autoplay stopped after repeated failures: " .. tostring(info)
+			end
+		end)
+		if not okRun then S.status = "auto error: " .. tostring(err); S.thinkAt = os.clock() + 1.5 end
+		playing = false
+	end)
+end
+
+local finalizeDetect, tryResolveDetect, resolveCpl
+local analysisCache = {}
+local pendingDetects = {}
+local function resetDetector()
+	D.counted = 0; D.m1 = 0; D.cplSum = 0; D.cplCount = 0
+	D.critCounted = 0; D.critMatch1 = 0; D.pending = nil; D.log = {}
+	Own.hits = {}
+	analysisCache = {}; pendingDetects = {}
+end
+local function isBookPos(moves, ply) local ok, res = pcall(Bot.isBook, moves, ply); return ok and res == true end
+
+finalizeDetect = function(pd, rec)
+	if not RUNTIME.DETECT then return end
+	local hit1 = sameMove(pd.played, rec.best)
+	local hit3 = hit1 or sameMove(pd.played, rec.second) or sameMove(pd.played, rec.third)
+	local kind = "normal"
+	if pd.newPly <= CFG.DETECT_OPENING_PLY then kind = "opening"
+	elseif (rec.legalCount or 2) <= 1 then kind = "forced"
+	elseif isBookPos(pd.ucis, pd.newPly - 1) then kind = "book" end
+	local critical = (rec.gapWp or 0) >= CFG.CRIT_WINPROB
+	local entry = { ply = pd.newPly, san = pd.san, bestSan = rec.bestSan or rec.best, hit1 = hit1, hit3 = hit3, critical = critical, cpl = nil, kind = kind }
+	table.insert(D.log, entry)
+	if #D.log > 50 then table.remove(D.log, 1) end
+	if kind ~= "normal" then return end
+	D.counted += 1
+	if hit1 then D.m1 += 1 end
+	if critical then
+		D.critCounted += 1
+		if hit1 then D.critMatch1 += 1 end
+	end
+	if math.abs(rec.score) < 29900 then
+		D.pending = { ply = pd.newPly, prevScore = rec.score, oppSign = pd.oppSign, entry = entry }
+		local after = analysisCache[pd.newPly]
+		if after and after.score then resolveCpl(after.score, pd.newPly) end
+	end
+end
+tryResolveDetect = function()
+	for ply, pd in pairs(pendingDetects) do
+		local rec = analysisCache[ply - 1]
+		if rec and rec.sid == pd.sid and rec.best and (rec.gapWp ~= nil or (rec.legalCount or 2) < 2) then
+			pendingDetects[ply] = nil
+			finalizeDetect(pd, rec)
+		elseif ply < S.ply - 8 then
+			pendingDetects[ply] = nil
+		end
+	end
+end
+local function recordOpponentMove(prev, session, newPly)
+	if not RUNTIME.DETECT then return end
+	if prev.sid ~= session.id then return end
+	local played = session.ucis[newPly]; if type(played) ~= "string" then return end
+	pendingDetects[newPly] = {
+		newPly = newPly, played = played, san = session.sans[newPly] or played,
+		sid = session.id, oppSign = (session.myColor == -1) and 1 or -1, ucis = table.clone(session.ucis),
+	}
+	tryResolveDetect()
+end
+resolveCpl = function(newScore, newPly)
+	local p = D.pending
+	if not p or p.ply ~= newPly then return end
+	D.pending = nil
+	if math.abs(newScore) >= 29900 then return end
+	local cpl = math.clamp((p.prevScore - newScore) * p.oppSign, 0, 2000)
+	D.cplSum += cpl; D.cplCount += 1
+	if p.entry then p.entry.cpl = cpl end
+end
+
+local function recordOwnMove(session, ply)
+	if ply <= CFG.DETECT_OPENING_PLY then return end
+	local rec = analysisCache[ply - 1]
+	if not rec or rec.sid ~= session.id or not rec.best or (rec.legalCount or 2) <= 1 then return end
+	if isBookPos(session.ucis, ply - 1) then return end
+	table.insert(Own.hits, sameMove(session.ucis[ply], rec.best))
+	while #Own.hits > CFG.SELF_WINDOW do table.remove(Own.hits, 1) end
+end
+local function selfMatchRate()
+	if #Own.hits < CFG.SELF_MIN_MOVES then return 0 end
+	local n = 0
+	for _, hit in ipairs(Own.hits) do if hit then n += 1 end end
+	return n / #Own.hits
+end
+
+local function suspicion()
+	local st = { percent = 0, verdict = "collecting data", match1 = 0, acpl = 0, critMatch = 0, conf = 0, counted = D.counted, critCounted = D.critCounted }
+	if D.counted < 1 then return st end
+	st.match1 = D.m1 / D.counted
+	st.acpl = (D.cplCount > 0) and (D.cplSum / D.cplCount) or 50
+	st.critMatch = (D.critCounted > 0) and (D.critMatch1 / D.critCounted) or st.match1
+	local matchScore = math.clamp((st.match1 - 0.45) / 0.45, 0, 1)
+	local critScore = math.clamp((st.critMatch - 0.50) / 0.45, 0, 1)
+	local acplScore = math.clamp((45 - st.acpl) / 45, 0, 1)
+	local raw = 0.35 * matchScore + 0.35 * critScore + 0.30 * acplScore
+	st.conf = math.clamp((D.counted - CFG.DETECT_MIN_MOVES) / 14, 0, 1)
+	st.percent = math.floor(raw * st.conf * 100 + 0.5)
+	if D.counted < CFG.DETECT_MIN_MOVES then st.verdict = "collecting data"
+	elseif st.percent < 25 then st.verdict = "looks clean"
+	elseif st.percent < 50 then st.verdict = "inconclusive"
+	elseif st.percent < 75 then st.verdict = "suspicious"
+	else st.verdict = "likely cheating" end
+	return st
+end
+
+local ctl = {}
+local nexusLib, nexusScreen = nil, nil
+local lastUiAt = 0
+local shown = {}
+
+local STYLE_LABELS = { legit = "Legit", rage = "Rage", max = "Max", custom = "Custom" }
+local MODE_LABELS = { best = "Best move", elo = "Human ELO" }
+local ELO_OPTIONS, SECONDS_OPTIONS, DEPTH_OPTIONS = {}, {}, {}
+for e = CFG.ELO_MIN, CFG.ELO_MAX, CFG.ELO_STEP do table.insert(ELO_OPTIONS, numLabel(e)) end
+for _, v in ipairs(CFG.ENGINE_SECONDS_OPTIONS) do table.insert(SECONDS_OPTIONS, numLabel(v)) end
+for _, v in ipairs(CFG.ENGINE_DEPTH_OPTIONS) do table.insert(DEPTH_OPTIONS, numLabel(v)) end
+
+local function first(v) if type(v) == "table" then return v[1] end return v end
+local function clip(text)
+	for _, name in ipairs({ "setclipboard", "toclipboard", "set_clipboard", "setrbxclipboard" }) do
+		local f = GENV[name]
+		if type(f) == "function" and pcall(f, text) then return true end
+	end
+	return false
+end
+local function notify(title, content, duration)
+	if not nexusLib or type(nexusLib.Notify) ~= "function" then return end
+	pcall(function() nexusLib:Notify({ title = title or "Nexus Utility", content = content or "", duration = duration or 3 }) end)
+end
+
+local function syncControl(name, value)
+	local c = ctl[name]
+	if not c or type(c.Set) ~= "function" then return end
+	if not pcall(c.Set, c, value) then pcall(c.Set, c, { value }) end
+end
+local function markCustom()
+	if RUNTIME.STYLE == "custom" then return end
+	RUNTIME.STYLE = "custom"
+	syncControl("style", STYLE_LABELS.custom)
+end
+local function setFlag(key, on)
+	on = on and true or false
+	if RUNTIME[key] == on then return false end
+	RUNTIME[key] = on
+	syncControl(key, on); touchConfig()
+	return true
+end
+local function setOption(key, value, control, labelOf)
+	if RUNTIME[key] == value then return end
+	RUNTIME[key] = value; S.ply = -1; markCustom()
+	syncControl(control, labelOf(value)); touchConfig()
+end
+local function delayText() return string.format("min %g s  /  max %g s", RUNTIME.DELAY_MIN, RUNTIME.DELAY_MAX) end
+
+local acceptCandidates, acceptDirty = {}, true
+local function invalidateAccept() acceptCandidates = {}; acceptDirty = true end
+
+local function saveConfig()
+	cfgDirtyAt = nil
+	local write = fsFn("writefile")
+	if not write then return false, "executor has no writefile" end
+	local snap = { version = CFG.CONFIG_VERSION }
+	for key in pairs(SCHEMA) do snap[key] = RUNTIME[key] end
+	local ok, err = pcall(function()
+		local isDir, makeDir = fsFn("isfolder"), fsFn("makefolder")
+		if isDir and makeDir and not isDir(CFG.CONFIG_DIR) then makeDir(CFG.CONFIG_DIR) end
+		write(CFG.CONFIG_PATH, HttpService:JSONEncode(snap))
+	end)
+	if ok then return true end
+	return false, tostring(err)
+end
+local function applyConfig(cfg)
+	for key, value in pairs(cfg) do RUNTIME[key] = value end
+	S.ply = -1
+	invalidateAccept()
+	for _, key in ipairs(TOGGLE_KEYS) do syncControl(key, RUNTIME[key]) end
+	syncControl("style", STYLE_LABELS[RUNTIME.STYLE]); syncControl("mode", MODE_LABELS[RUNTIME.MODE])
+	syncControl("elo", numLabel(RUNTIME.ELO)); syncControl("botColor", RUNTIME.BOT_COLOR); syncControl("delayInfo", delayText())
+	syncControl("engineSeconds", numLabel(RUNTIME.ENGINE_SECONDS)); syncControl("engineDepth", numLabel(RUNTIME.ENGINE_DEPTH))
+	syncControl("timeControl", activeTC().label)
+end
+local function saveConfigNow()
+	local ok, err = saveConfig()
+	S.status = ok and ("config saved: " .. CFG.CONFIG_PATH) or ("config save failed: " .. tostring(err))
+	notify("Config", ok and "Saved" or "Save failed", 3)
+end
+local function loadConfigNow()
+	local clean, err = readConfigFile()
+	if clean then applyConfig(clean); S.status = "config loaded"
+	else S.status = err and ("config load failed: " .. err) or "no saved config yet" end
+	notify("Config", clean and "Loaded" or (err or "No saved config yet"), 3)
+end
+local function resetConfigNow()
+	applyConfig(table.clone(DEFAULTS)); touchConfig()
+	S.status = "settings reset to defaults"
+	notify("Config", "Reset to defaults", 3)
+end
+local function configTick()
+	if not cfgDirtyAt or os.clock() - cfgDirtyAt < CFG.SAVE_DEBOUNCE then return end
+	local ok, err = saveConfig()
+	if not ok then S.status = "config save failed: " .. tostring(err) end
+end
+cleanup(function() if cfgDirtyAt then saveConfig() end end)
+
+function setAuto(on)
+	if not setFlag("AUTO", on) then return end
+	if RUNTIME.AUTO then startTurnClock(); retime() else S.thinkAt = 0 end
+	S.status = RUNTIME.AUTO and "autopilot on" or "autopilot off"
+	notify("Autoplay", RUNTIME.AUTO and "On" or "Off", 2)
+end
+local function setAutosave(on)
+	if not setFlag("AUTOSAVE", on) then return end
+	local ok, err = saveConfig()
+	S.status = ok and (RUNTIME.AUTOSAVE and "auto save on" or "auto save off") or ("config save failed: " .. tostring(err))
+end
+local function setArrows(on)
+	if not setFlag("SHOW_ARROW", on) then return end
+	if RUNTIME.SHOW_ARROW then S.ply = -1 else clearArrows() end
+end
+local function setHumanize(on) setFlag("HUMANIZE", on) end
+local function setSmartTiming(on) if setFlag("SMART_TIMING", on) then retime() end end
+local function setSelfCheck(on)
+	if setFlag("SELF_CHECK", on) then S.status = RUNTIME.SELF_CHECK and "self check on" or "self check off" end
+end
+local function setMatchOpp(on)
+	if not setFlag("MATCH_OPP", on) then return end
+	S.status = RUNTIME.MATCH_OPP and "matching opponent speed" or "opponent speed ignored"
+	markCustom()
+end
+local function setDetect(on)
+	if not setFlag("DETECT", on) then return end
+	S.ply = -1
+	S.status = RUNTIME.DETECT and "detector on" or "detector off"
+end
+local function setAutoAccept(on)
+	if not setFlag("AUTOACCEPT", on) then return end
+	if RUNTIME.AUTOACCEPT then invalidateAccept() end
+	S.status = RUNTIME.AUTOACCEPT and "auto accept on" or "auto accept off"
+	notify("Auto Accept", RUNTIME.AUTOACCEPT and "On" or "Off", 2)
+end
+local function setAcceptTexts(list)
+	RUNTIME.ACCEPT_TEXTS = list
+	invalidateAccept(); touchConfig()
+end
+
+local function setMode(v)
+	if v == "best" or v == "elo" then setOption("MODE", v, "mode", function(x) return MODE_LABELS[x] end) end
+end
+local function setElo(v)
+	local n = coerce(SCHEMA.ELO, tonumber(v))
+	if n then setOption("ELO", n, "elo", numLabel) end
+end
+local function setEngineSeconds(v)
+	local n = coerce(SCHEMA.ENGINE_SECONDS, tonumber(v))
+	if n then setOption("ENGINE_SECONDS", n, "engineSeconds", numLabel) end
+end
+local function setEngineDepth(v)
+	local n = coerce(SCHEMA.ENGINE_DEPTH, tonumber(v))
+	if n then setOption("ENGINE_DEPTH", n, "engineDepth", numLabel) end
+end
+local function setDelay(lo, hi)
+	local a, b = tonumber(lo), tonumber(hi)
+	lo, hi = normalizeDelay(isFiniteNumber(a) and a or RUNTIME.DELAY_MIN, isFiniteNumber(b) and b or RUNTIME.DELAY_MAX)
+	if lo == RUNTIME.DELAY_MIN and hi == RUNTIME.DELAY_MAX then return end
+	RUNTIME.DELAY_MIN = lo; RUNTIME.DELAY_MAX = hi
+	markCustom(); syncControl("delayInfo", delayText()); touchConfig()
+end
+local function applyPreset(name)
+	local p = PRESETS[name]; if not p then return end
+	RUNTIME.STYLE = name; RUNTIME.MODE = p.mode; RUNTIME.ELO = p.elo
+	RUNTIME.NOISE = p.noise; RUNTIME.BLUNDER = p.blunder; RUNTIME.DELAY_MIN = p.delayMin; RUNTIME.DELAY_MAX = p.delayMax
+	RUNTIME.ENGINE_SECONDS = p.seconds; RUNTIME.ENGINE_DEPTH = p.depth; RUNTIME.MATCH_OPP = p.matchOpp
+	S.ply = -1; S.status = name .. " preset"
+	syncControl("style", STYLE_LABELS[name]); syncControl("mode", MODE_LABELS[p.mode])
+	syncControl("elo", numLabel(p.elo)); syncControl("delayInfo", delayText())
+	syncControl("engineSeconds", numLabel(p.seconds)); syncControl("engineDepth", numLabel(p.depth)); syncControl("MATCH_OPP", p.matchOpp)
+	notify("Play Style", STYLE_LABELS[name], 2)
+	touchConfig()
+end
+local function onStyle(v)
+	v = first(v)
+	for name in pairs(PRESETS) do
+		if v == STYLE_LABELS[name] and RUNTIME.STYLE ~= name then applyPreset(name); return end
+	end
+end
+local function setTimeControl(v)
+	local key = nil
+	for name, p in pairs(TIME_CONTROLS) do if v == p.label or v == name then key = name end end
+	if not key or key == RUNTIME.TIME_CONTROL then return end
+	RUNTIME.TIME_CONTROL = key; S.ply = -1; S.status = TIME_CONTROLS[key].label .. " timing"
+	syncControl("timeControl", TIME_CONTROLS[key].label)
+	notify("Time Control", TIME_CONTROLS[key].label, 2)
+	touchConfig()
+end
+local function setBot(name, color)
+	if type(name) == "string" and name ~= "" then RUNTIME.BOT_NAME = name end
+	if type(color) == "string" and color ~= "" then RUNTIME.BOT_COLOR = color end
+	S.status = "bot: " .. RUNTIME.BOT_NAME .. " / " .. RUNTIME.BOT_COLOR
+	touchConfig()
+end
+
+local function playNow()
+	local session = App.session
+	if not session then S.status = "no game running"; return end
+	if S.busy then S.status = "engine still thinking"; return end
+	local uci = S.humanMove or S.best
+	if type(uci) ~= "string" then S.status = "no move available"; return end
+	local ok, err = playUci(uci)
+	S.status = ok and ("played " .. tostring(err)) or tostring(err)
+end
+local function copyPosition()
+	local session = App.session
+	if not session then S.status = "no game running"; return end
+	local ok, fen = pcall(function() return session.engine:getFen() end)
+	if not ok then S.status = "fen unavailable"; return end
+	local copied = clip(fen .. "\n" .. table.concat(session.sans, " "))
+	S.status = copied and "fen + moves copied" or "no clipboard function"
+	notify("Copy FEN", copied and "Copied to clipboard" or "Clipboard not available", 3)
+end
+local function startBotGame()
+	local ok, err = pcall(function() App.startBotGame(RUNTIME.BOT_NAME, RUNTIME.BOT_COLOR) end)
+	S.status = ok and "practice game started" or ("bot game failed: " .. tostring(err))
+end
+local function resetDetectorBtn()
+	resetDetector()
+	S.status = "detector reset"
+	shown.verdict = nil; shown.stats = nil; shown.recent = nil
+end
+
+local function isIdle(session) return not session or session.over or session.kind == "idle" end
+local function isShown(obj)
+	local cur = obj
+	while cur do
+		if cur:IsA("PlayerGui") then break end
+		if cur:IsA("GuiObject") and not cur.Visible then return false end
+		if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+		cur = cur.Parent
+	end
+	return obj.AbsoluteSize.X > 0 and obj.AbsoluteSize.Y > 0
+end
+local function labelMatches(text)
+	local label = normLabel(text)
+	if label == "" then return false end
+	for _, want in ipairs(RUNTIME.ACCEPT_TEXTS) do
+		if label == string.lower(tostring(want)) then return true end
+	end
+	return false
+end
+local function buttonOf(obj)
+	local cur = obj
+	while cur do
+		if cur:IsA("GuiButton") then return cur end
+		if cur:IsA("ScreenGui") or cur:IsA("PlayerGui") then return nil end
+		cur = cur.Parent
+	end
+	return nil
+end
+local function scanAcceptCandidates(pg)
+	local found, seen = {}, {}
+	for _, obj in ipairs(pg:GetDescendants()) do
+		local btn = nil
+		if obj:IsA("TextButton") then
+			if labelMatches(obj.Text) then btn = obj end
+		elseif obj:IsA("TextLabel") and labelMatches(obj.Text) then
+			btn = buttonOf(obj)
+		end
+		if btn and not seen[btn] and not (nexusScreen and btn:IsDescendantOf(nexusScreen)) then
+			seen[btn] = true
+			found[#found + 1] = btn
+		end
+	end
+	acceptCandidates = found
+end
+local function visibleAcceptButton(pg)
+	for i = #acceptCandidates, 1, -1 do
+		local btn = acceptCandidates[i]
+		if not btn:IsDescendantOf(pg) then
+			table.remove(acceptCandidates, i)
+		elseif isShown(btn) then
+			return btn
+		end
+	end
+	return nil
+end
+local function pressButton(btn)
+	if type(firesignal) == "function" then
+		local okSig, sig = pcall(function() return btn[RUNTIME.PRESS_SIGNAL] end)
+		if okSig and sig and pcall(firesignal, sig) then return true, "firesignal " .. RUNTIME.PRESS_SIGNAL end
+	end
+	local okV, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+	if okV and vim then
+		local screen = btn:FindFirstAncestorOfClass("ScreenGui")
+		local inset = (screen and not screen.IgnoreGuiInset) and game:GetService("GuiService"):GetGuiInset() or Vector2.zero
+		local p = btn.AbsolutePosition + btn.AbsoluteSize / 2 + inset
+		local okSend = pcall(function()
+			vim:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
+			vim:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
+		end)
+		if okSend then return true, "VirtualInputManager click" end
+	end
+	return false, "no firesignal and no VirtualInputManager available"
+end
+
+local lastCheckAt, lastScanAt, lastPressAt = 0, 0, 0
+local pendingBtn, pressAt = nil, 0
+local function autoAcceptTick(session)
+	if not RUNTIME.AUTOACCEPT or not isIdle(session) then pendingBtn = nil; return end
+	local now = os.clock()
+	if now - lastCheckAt < CFG.ACCEPT_CHECK_SECONDS then return end
+	lastCheckAt = now
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if not pg then return end
+	if acceptDirty or now - lastScanAt >= CFG.ACCEPT_RESCAN_SECONDS then
+		acceptDirty = false; lastScanAt = now
+		scanAcceptCandidates(pg)
+	end
+	local btn = visibleAcceptButton(pg)
+	if not btn then pendingBtn = nil; return end
+	if now - lastPressAt < CFG.ACCEPT_PRESS_COOLDOWN then return end
+	if pendingBtn ~= btn then
+		pendingBtn = btn
+		pressAt = now + 0.8 + math.random() * 1.7
+		S.status = "auto accept: request seen"
+		return
+	end
+	if now < pressAt then return end
+	pendingBtn = nil; lastPressAt = now
+	local ok, how = pressButton(btn)
+	S.status = ok and ("auto accept: pressed via " .. how) or ("auto accept failed: " .. tostring(how))
+	if ok then notify("Auto Accept", "Request accepted", 3) end
+end
+
+task.spawn(function()
+	local pg = LocalPlayer:WaitForChild("PlayerGui")
+	local conn = pg.DescendantAdded:Connect(function(obj)
+		if obj:IsA("TextButton") or obj:IsA("TextLabel") then acceptDirty = true end
+	end)
+	if alive() then cleanup(function() conn:Disconnect() end) else conn:Disconnect() end
+end)
+
+local function menuRoot()
+	local f = GENV.gethui
+	if type(f) == "function" then
+		local ok, ui = pcall(f)
+		if ok and ui then return ui end
+	end
+	return game:GetService("CoreGui")
+end
+
+local function evalText(score)
+	local abs = math.abs(score)
+	if abs >= 29900 then return string.format("M%d", math.max(1, math.floor((30000 - abs) / 100 + 0.5))) end
+	return string.format("%s%.2f", score >= 0 and "+" or "", score / 100)
+end
+local function liveText(session, ply)
+	local lines = {}
+	if session and session.myColor and not session.over then
+		local moverWhite = (ply % 2 == 0)
+		lines[#lines + 1] = (session:isMyTurn() and "Your turn" or "Opponent's turn") .. " - " .. (moverWhite and "White" or "Black") .. " to move"
+	else
+		lines[#lines + 1] = "No game running"
+	end
+	if session then
+		if S.busy then
+			lines[#lines + 1] = "Thinking..."
+		elseif S.best then
+			lines[#lines + 1] = S.book and "Opening book" or string.format("Eval %s  -  depth %s", evalText(S.score), tostring(S.depth))
+			lines[#lines + 1] = string.format("Best %s  (%s)", S.san or "?", S.best)
+			local alts = {}
+			if S.second then table.insert(alts, "2. " .. tostring(S.secondSan or S.second)) end
+			if S.third then table.insert(alts, "3. " .. tostring(S.thirdSan or S.third)) end
+			if #alts > 0 then lines[#lines + 1] = "Also " .. table.concat(alts, "    ") end
+		else
+			lines[#lines + 1] = "Waiting for the engine"
+		end
+		if S.oppMedian then lines[#lines + 1] = string.format("Opponent usually replies in %.1fs", S.oppMedian) end
+	end
+	return table.concat(lines, "\n")
+end
+local function recentLines()
+	if #D.log == 0 then return "No opponent moves recorded yet." end
+	local out = {}
+	for i = #D.log, math.max(1, #D.log - 9), -1 do
+		local e = D.log[i]
+		local tag
+		if e.kind ~= "normal" then tag = e.kind
+		elseif e.hit1 then tag = "BEST"
+		elseif e.cpl and e.cpl >= CFG.INACC_CP then tag = "INACC"
+		elseif e.hit3 then tag = "top-3"
+		else tag = "miss" end
+		local cplText = ""
+		if e.cpl then
+			local cp = math.floor(e.cpl + 0.5)
+			cplText = cp <= 0 and "  0cp" or string.format("  -%dcp", cp)
+		end
+		local bestHint = (e.kind == "normal" and not e.hit1 and e.bestSan) and ("  best " .. e.bestSan) or ""
+		out[#out + 1] = string.format("%d%s %s  %s%s%s%s", math.ceil(e.ply / 2), (e.ply % 2 == 1) and "." or "...",
+			tostring(e.san), tag, bestHint, cplText, e.critical and "  (critical)" or "")
+	end
+	return table.concat(out, "\n")
+end
+local function setShown(key, ctlName, value)
+	if shown[key] == value then return end
+	shown[key] = value
+	local c = ctl[ctlName]
+	if c and type(c.Set) == "function" then pcall(c.Set, c, value) end
+end
+local function refreshLive(session, ply)
+	local now = os.clock()
+	if now - lastUiAt < 0.5 then return end
+	lastUiAt = now
+	setShown("live", "live", liveText(session, ply))
+	setShown("status", "status", tostring(S.status))
+	local st = suspicion()
+	local confLabel = st.conf < 0.34 and "low" or (st.conf < 0.75 and "medium" or "high")
+	setShown("verdict", "verdict", string.format("%d%%  -  %s\nconfidence: %s, %d moves, %d critical", st.percent, st.verdict, confLabel, st.counted, st.critCounted))
+	setShown("stats", "stats", string.format("Top-1 match: %s\nCritical match: %s\nAvg loss (ACPL): %s\nYour own match rate: %s",
+		st.counted > 0 and string.format("%d%%", math.floor(st.match1 * 100 + 0.5)) or "-",
+		st.critCounted > 0 and string.format("%d%%", math.floor(st.critMatch * 100 + 0.5)) or "-",
+		D.cplCount > 0 and string.format("%.0f", st.acpl) or "-",
+		#Own.hits >= CFG.SELF_MIN_MOVES and string.format("%d%%", math.floor(selfMatchRate() * 100 + 0.5)) or "-"))
+	setShown("recent", "recent", recentLines())
+end
+
+local function onKey(input, processed)
+	if processed or UserInputService:GetFocusedTextBox() then return end
+	local code = input.KeyCode
+	if code == Enum.KeyCode.End then setAuto(not RUNTIME.AUTO)
+	elseif code == Enum.KeyCode.Home then setArrows(not RUNTIME.SHOW_ARROW)
+	elseif code == Enum.KeyCode.PageUp then
+		if nexusScreen and nexusScreen.Parent then nexusScreen.Enabled = not nexusScreen.Enabled end
+	elseif code == Enum.KeyCode.Insert then copyPosition()
+	elseif code == Enum.KeyCode.Delete then resetDetectorBtn() end
+end
+local hotkeyConn = UserInputService.InputBegan:Connect(onKey)
+cleanup(function() hotkeyConn:Disconnect() end)
+
+local PROFILE_LABEL = "Free"
+local function make(tab, kind, cfg)
+	if not tab then return nil end
+	local ok, el = pcall(function() return tab["Create" .. kind](tab, cfg) end)
+	if not ok then S.status = "menu: " .. kind .. " '" .. tostring(cfg.name) .. "' failed: " .. tostring(el); return nil end
+	return el
+end
+local function addSwitch(tab, key, name, description, onChange)
+	ctl[key] = make(tab, "Toggle", { name = name, description = description, value = RUNTIME[key], flag = "Nexus_" .. key,
+		callback = function(on) onChange(on and true or false) end })
+end
+
+local function buildUi()
+	local urls = {
+		"https://sirius.menu/gen2",
+		"https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua"
+	}
+	local src
+	for _, url in ipairs(urls) do
+		local ok, res = pcall(game.HttpGet, game, url)
+		if ok and type(res) == "string" and #res > 100 then
+			src = res
+			break
+		end
+	end
+	if not src then
+		S.status = "HttpGet failed"
+		return false
+	end
+	local lib = loadstring(src)()
+	if type(lib) ~= "table" then
+		S.status = "loadstring failed"
+		return false
+	end
+	if not alive() then return false end
+	local root = menuRoot()
+	local before = {}
+	for _, g in ipairs(root:GetChildren()) do before[g] = true end
+	local okWin, window = pcall(function()
+		return lib:CreateWindow({
+			name = "Nexus Utility", subtitle = "RoChess", showName = "Nexus Utility",
+			sidebarLayout = true, profile = PROFILE_LABEL,
+			theme = { AccentColor = Color3.fromRGB(255, 255, 255), AccentStroke = Color3.fromRGB(40, 40, 40),
+				AccentGlow = 0.1, TextColor = Color3.fromRGB(220, 220, 220),
+				BackgroundColor = Color3.fromRGB(12, 12, 12), ElementColor = Color3.fromRGB(20, 20, 20) },
+			configuration = { autoSave = false, autoLoad = false, fileName = "NexusUtility_RoChess" },
+		})
+	end)
+	if not okWin or not window then S.status = "could not build menu: " .. tostring(window); return false end
+	nexusLib = lib
+	cleanup(function() pcall(function() if not window.unloaded then window:Unload() end end) end)
+	local okG, sg = pcall(function() return window.screenGui end)
+	if okG and typeof(sg) == "Instance" and sg:IsA("ScreenGui") then nexusScreen = sg end
+	if not nexusScreen then
+		for _ = 1, 20 do
+			for _, g in ipairs(root:GetChildren()) do
+				if not before[g] and g:IsA("ScreenGui") and g:FindFirstChild("Main") then nexusScreen = g; break end
+			end
+			if nexusScreen then break end
+			task.wait(0.05)
+		end
+	end
+	cleanup(function() pcall(function() if nexusScreen and nexusScreen.Parent then nexusScreen:Destroy() end end) end)
+	local function newTab(name)
+		local ok, t = pcall(function() return window:CreateTab({ name = name }) end)
+		if not ok then S.status = "menu: tab '" .. name .. "' failed: " .. tostring(t) end
+		return ok and t or nil
+	end
+
+	local tPlay = newTab("Play")
+	make(tPlay, "Section", { name = "Live" })
+	ctl.live = make(tPlay, "Text", { name = "Analysis", text = "starting..." })
+	ctl.status = make(tPlay, "Text", { name = "Status", text = tostring(S.status) })
+	make(tPlay, "Section", { name = "Autoplay" })
+	addSwitch(tPlay, "AUTO", "Autoplay", "Plays your move after the think delay", setAuto)
+	ctl.timeControl = make(tPlay, "Dropdown", { name = "Time Control", description = "Blitz and Bullet shorten delays and search time, Bullet skips opponent analysis", options = { "Standard", "Blitz", "Bullet" },
+		currentOption = TIME_CONTROLS[RUNTIME.TIME_CONTROL].label, flag = "Nexus_TimeControl", callback = function(v) setTimeControl(first(v)) end })
+	ctl.style = make(tPlay, "Dropdown", { name = "Play Style", description = "Presets load a full set of values, Custom keeps yours", options = { "Legit", "Rage", "Max", "Custom" },
+		currentOption = STYLE_LABELS[RUNTIME.STYLE], flag = "Nexus_Style", callback = onStyle })
+	ctl.mode = make(tPlay, "Dropdown", { name = "Move Choice", description = "Best move, or a human-like move at the ELO below", options = { MODE_LABELS.best, MODE_LABELS.elo },
+		currentOption = MODE_LABELS[RUNTIME.MODE], flag = "Nexus_Mode",
+		callback = function(v) setMode(first(v) == MODE_LABELS.best and "best" or "elo") end })
+	ctl.elo = make(tPlay, "Dropdown", { name = "ELO Rating", description = "Used for Human ELO", options = ELO_OPTIONS,
+		currentOption = numLabel(RUNTIME.ELO), flag = "Nexus_Elo", callback = function(v) setElo(first(v)) end })
+	ctl.engineSeconds = make(tPlay, "Dropdown", { name = "Engine Time", description = "Search time on your turn, in seconds", options = SECONDS_OPTIONS,
+		currentOption = numLabel(RUNTIME.ENGINE_SECONDS), flag = "Nexus_EngineSeconds", callback = function(v) setEngineSeconds(first(v)) end })
+	ctl.engineDepth = make(tPlay, "Dropdown", { name = "Engine Depth", description = "Depth limit on your turn", options = DEPTH_OPTIONS,
+		currentOption = numLabel(RUNTIME.ENGINE_DEPTH), flag = "Nexus_EngineDepth", callback = function(v) setEngineDepth(first(v)) end })
+	make(tPlay, "Section", { name = "Match" })
+	addSwitch(tPlay, "AUTOACCEPT", "Auto Accept Requests", "Accepts requests while no game is running", setAutoAccept)
+	make(tPlay, "Button", { name = "Start Practice Game", callback = startBotGame })
+	make(tPlay, "Section", { name = "Actions" })
+	make(tPlay, "Button", { name = "Play Now", callback = playNow })
+	make(tPlay, "Button", { name = "Copy FEN", callback = copyPosition })
+
+	local tDet = newTab("Detector")
+	make(tDet, "Section", { name = "Verdict" })
+	ctl.verdict = make(tDet, "Text", { name = "Suspicion", text = "0%  -  collecting data" })
+	ctl.stats = make(tDet, "Text", { name = "Stats", text = "-" })
+	make(tDet, "Section", { name = "Controls" })
+	addSwitch(tDet, "DETECT", "Detector", "Scores the opponent's moves against the engine", setDetect)
+	make(tDet, "Button", { name = "Reset Detector", callback = resetDetectorBtn })
+	make(tDet, "Section", { name = "Recent Opponent Moves" })
+	ctl.recent = make(tDet, "Text", { name = "Moves", text = "No opponent moves recorded yet." })
+
+	local tSet = newTab("Settings")
+	make(tSet, "Section", { name = "Timing" })
+	ctl.delayInfo = make(tSet, "Text", { name = "Think Delay", text = delayText() })
+	make(tSet, "Input", { name = "Minimum Delay (seconds)", flag = "Nexus_MinDelay", placeholder = tostring(RUNTIME.DELAY_MIN), callback = function(v) setDelay(v, RUNTIME.DELAY_MAX) end })
+	make(tSet, "Input", { name = "Maximum Delay (seconds)", flag = "Nexus_MaxDelay", placeholder = tostring(RUNTIME.DELAY_MAX), callback = function(v) setDelay(RUNTIME.DELAY_MIN, v) end })
+	addSwitch(tSet, "SMART_TIMING", "Smart Timing", "Quick on forced and obvious moves, slower on close ones", setSmartTiming)
+	addSwitch(tSet, "MATCH_OPP", "Match Opponent Speed", "Pulls your delay toward the opponent's usual reply time", setMatchOpp)
+	make(tSet, "Section", { name = "Blend In" })
+	addSwitch(tSet, "SELF_CHECK", "Self Check", "Plays a near-equal move in quiet positions when your engine match rate gets high. Standard time control only", setSelfCheck)
+	make(tSet, "Section", { name = "Board" })
+	addSwitch(tSet, "SHOW_ARROW", "Show Arrows", "Draws the best and next moves on the board", setArrows)
+	addSwitch(tSet, "HUMANIZE", "Humanize Input", "Taps a key before each automatic move", setHumanize)
+	make(tSet, "Section", { name = "Practice Bot" })
+	make(tSet, "Input", { name = "Bot Name", flag = "Nexus_BotName", placeholder = RUNTIME.BOT_NAME, callback = function(v) setBot(v, nil) end })
+	ctl.botColor = make(tSet, "Dropdown", { name = "Bot Color", options = { "white", "black" }, currentOption = RUNTIME.BOT_COLOR,
+		flag = "Nexus_BotColor", callback = function(v) setBot(nil, first(v)) end })
+	make(tSet, "Section", { name = "Accept Button" })
+	make(tSet, "Input", { name = "Accept Button Text", flag = "Nexus_AcceptTexts", placeholder = table.concat(RUNTIME.ACCEPT_TEXTS, ", "),
+		callback = function(v)
+			local list = coerce(SCHEMA.ACCEPT_TEXTS, string.split(tostring(v or ""), ","))
+			if list then setAcceptTexts(list) end
+		end })
+	make(tSet, "Section", { name = "Config" })
+	make(tSet, "Text", { name = "Config File", text = CFG.CONFIG_PATH .. (CFG.RESTORE_ACTIONS and "" or "\nAutoplay and Auto Accept start off after a load") })
+	addSwitch(tSet, "AUTOSAVE", "Auto Save Config", "Saves the config shortly after any change", setAutosave)
+	make(tSet, "Button", { name = "Save Config Now", callback = saveConfigNow })
+	make(tSet, "Button", { name = "Load Config", description = "Text boxes keep their old placeholder until reload", callback = loadConfigNow })
+	make(tSet, "Button", { name = "Reset to Defaults", callback = resetConfigNow })
+	make(tSet, "Section", { name = "Hotkeys" })
+	make(tSet, "Text", { name = "Hotkeys", text = "End  autoplay\nHome  arrows\nPgUp  hide / show window\nInsert  copy FEN\nDelete  reset detector" })
+	make(tSet, "Section", { name = "Window" })
+	make(tSet, "Button", { name = "Unload Nexus Utility", callback = function()
+		GENV[KEY] = nil
+		pcall(handle.teardown)
+	end })
+
+	local note = nexusScreen and "" or " - menu screen not found, PgUp hide is off"
+	if configError then S.status = "ready - config: " .. configError .. note
+	elseif savedConfig then S.status = "ready - config loaded" .. note
+	else S.status = "ready" .. note end
+	notify("Nexus Utility", "Loaded", 3)
+	return true
+end
+
+S.status = "loading menu"
+task.spawn(function()
+	local ok, err = pcall(buildUi)
+	if not ok then S.status = "menu error: " .. tostring(err) end
+end)
+
+local function turnOf(session)
+	local ok, mine = pcall(function() return session:isMyTurn() end)
+	if ok then return mine == true end
+	return true
+end
+local function needRanking(myTurn)
+	local profile = activeTC()
+	if myTurn then return profile.rankMine and (RUNTIME.SHOW_ARROW or RUNTIME.SELF_CHECK) end
+	return profile.rankOpp and (RUNTIME.DETECT or RUNTIME.SHOW_ARROW)
+end
+local function wantsAnalysis(myTurn)
+	if myTurn then return true end
+	if not activeTC().offSeconds then return false end
+	return RUNTIME.DETECT or RUNTIME.SHOW_ARROW or not RUNTIME.AUTO
+end
+local function searchLimits(myTurn)
+	local profile = activeTC()
+	local seconds, depth = math.min(RUNTIME.ENGINE_SECONDS, profile.maxSeconds), math.min(RUNTIME.ENGINE_DEPTH, profile.maxDepth)
+	if not myTurn then
+		seconds = math.min(seconds, profile.offSeconds or seconds)
+		depth = math.min(depth, profile.offDepth or depth)
+	end
+	return seconds, depth
+end
+local function runAnalysis(session, startFen, moves, wantPly, wantSid, myTurn)
+	local function isLive()
+		local live = App.session
+		return live ~= nil and #live.ucis == wantPly and live.id == wantSid
+	end
+
+	if RUNTIME.STYLE == "max" and wantPly <= CFG.DETECT_OPENING_PLY then
+		local bookMove = OPENING_BOOK[table.concat(moves, " ")]
+		local bookEngine = bookMove and buildEngine(startFen, moves)
+		local bookSan = bookEngine and sanOf(bookEngine, bookMove)
+		if bookSan then
+			S.busy = false
+			if not isLive() then S.ply = -1; return end
+			local legal = #bookEngine:legalMoves()
+			analysisCache[wantPly] = { best = bookMove, bestSan = bookSan, score = 0, legalCount = legal, sid = wantSid, gapWp = 0, book = true }
+			tryResolveDetect()
+			S.book = true; S.best = bookMove; S.san = bookSan; S.score = 0; S.depth = 0
+			S.legalCount = legal; S.humanMove = bookMove; S.gapWp = nil
+			S.status = "opening book"
+			retime()
+			return
+		end
+	end
+
+	local seconds, depth = searchLimits(myTurn)
+	local res = analyseBest(startFen, moves, seconds, depth)
+	if not alive() then return end
+	S.busy = false
+	if not res or not res.best then
+		if isLive() then
+			S.status = "engine failed"; S.retryAt = os.clock() + 1.5
+		else
+			S.ply = -1
+		end
+		return
+	end
+	local score = tonumber(res.score) or 0
+	local engine = buildEngine(startFen, moves)
+	local san, legalCount = nil, 0
+	if engine then san = sanOf(engine, res.best); legalCount = #engine:legalMoves() end
+
+	local rec = analysisCache[wantPly] or {}
+	rec.best = res.best; rec.bestSan = san; rec.score = score; rec.legalCount = legalCount; rec.sid = wantSid
+	analysisCache[wantPly] = rec
+	for k in pairs(analysisCache) do if k < wantPly - 6 then analysisCache[k] = nil end end
+	tryResolveDetect()
+	if not isLive() then S.ply = -1; return end
+	S.book = false
+	S.best = res.best; S.score = score; S.depth = tonumber(res.depth) or 0
+	S.san = san; S.legalCount = legalCount
+	S.retryAt = 0
+	S.status = "engine ready"
+	resolveCpl(score, wantPly)
+	local humanMove = myTurn and computeHumanMove(startFen, moves, res.best) or res.best
+	if not alive() then return end
+	if not isLive() then S.ply = -1; return end
+	S.humanMove = humanMove
+	retime()
+
+	if not needRanking(myTurn) then return end
+	local selfCheck = myTurn and RUNTIME.SELF_CHECK
+	if selfCheck then S.rankPending = true end
+	local function applyRanking(ranked)
+		local alt2, alt3 = pickAlternatives(ranked, res.best)
+		local hasGap = ranked[1] ~= nil and ranked[2] ~= nil
+		local gapWp = hasGap and (winProb(ranked[1].score) - winProb(ranked[2].score)) or 0
+		local r2 = analysisCache[wantPly]
+		if r2 and r2.sid == wantSid then
+			r2.second = alt2 and alt2.uci or nil
+			r2.third = alt3 and alt3.uci or nil
+			r2.gapWp = gapWp
+			tryResolveDetect()
+		end
+		if not isLive() then return end
+		S.second = alt2 and alt2.uci or nil; S.secondSan = alt2 and alt2.san or nil
+		S.third = alt3 and alt3.uci or nil; S.thirdSan = alt3 and alt3.san or nil
+		S.gapWp = hasGap and gapWp or nil
+		if selfCheck and ranked[1] and sameMove(S.humanMove, res.best) and gapWp < CFG.CRIT_WINPROB and selfMatchRate() >= CFG.SELF_MATCH_CAP then
+			local top = winProb(ranked[1].score)
+			for _, r in ipairs(ranked) do
+				if not sameMove(r.uci, res.best) and top - winProb(r.score) <= CFG.SELF_MAX_LOSS_WP then
+					S.humanMove = r.uci
+					S.status = "self check: varied move"
+					break
+				end
+			end
+		end
+		retime()
+	end
+	task.spawn(function()
+		local okR, ranked = pcall(rankMoves, startFen, moves, wantSid, wantPly, res.best)
+		if alive() then
+			if not okR then S.status = "ranking error: " .. tostring(ranked); ranked = {} end
+			if ranked then pcall(applyRanking, ranked) end
+		end
+		if selfCheck and isLive() then S.rankPending = false end
+	end)
+end
+
+local seenPly, seenSid = -1, nil
+local function step()
+	local session = App.session
+	local ply = session and #session.ucis or -1
+	local sid = session and session.id or nil
+	local now = os.clock()
+
+	local plyChanged = session ~= nil and (seenSid ~= sid or ply ~= seenPly)
+	local advancedByOne = session ~= nil and seenSid == sid and ply == seenPly + 1
+	if session then seenPly, seenSid = ply, sid else seenPly, seenSid = -1, nil end
+	if session and sid ~= S.sessionId then
+		S.sessionId = sid; S.ply = -1; resetDetector()
+		S.oppDelays = {}; S.oppMedian = nil
+		pcall(function() Bot.clearTT() end)
+	end
+	if plyChanged then
+		if advancedByOne and session.myColor then
+			local oppMoved = ((ply % 2 == 1) == (session.myColor == -1))
+			if oppMoved then noteOpponentDelay(now - S.lastPlyAt) else recordOwnMove(session, ply) end
+		end
+		S.lastPlyAt = now
+	end
+
+	if session and ply ~= S.ply then
+		S.ply = ply
+		if ply ~= S.turnPly or sid ~= S.turnSid then S.turnPly = ply; S.turnSid = sid; startTurnClock() end
+		S.best = nil; S.san = nil; S.second = nil; S.third = nil; S.secondSan = nil; S.thirdSan = nil
+		S.humanMove = nil; S.gapWp = nil; S.book = false; S.rankPending = false; S.drawn = {}
+		clearArrows()
+		if advancedByOne and session.myColor then
+			local moverWhite = (ply % 2 == 1); local oppWhite = (session.myColor == -1)
+			if moverWhite == oppWhite then recordOpponentMove({ sid = sid }, session, ply) end
+		end
+		local myTurn = turnOf(session)
+		if session.over or session.kind == "idle" then
+			S.status = "no game running"
+		elseif not wantsAnalysis(myTurn) then
+			S.status = "waiting for opponent"
+		elseif not S.busy then
+			local moves = table.clone(session.ucis)
+			local startFen, wantPly, wantSid = session.startFen, ply, sid
+			S.busy = true
+			task.spawn(function()
+				local ok, err = pcall(runAnalysis, session, startFen, moves, wantPly, wantSid, myTurn)
+				if not ok then
+					S.busy = false; S.status = "analysis error: " .. tostring(err); S.retryAt = os.clock() + 2
+				end
+			end)
+		end
+	end
+
+	if session and not S.busy and not S.best and S.retryAt > 0 and os.clock() >= S.retryAt then S.retryAt = 0; S.ply = -1 end
+
+	if session then
+		local live = RUNTIME.SHOW_ARROW and session.viewPly == ply and not session.over
+		if live then
+			if S.best then drawArrow(ARROW_KEYS[1], S.best, CFG.ARROW_1, true) end
+			if S.second then drawArrow(ARROW_KEYS[2], S.second, CFG.ARROW_2, false) end
+			if S.third then drawArrow(ARROW_KEYS[3], S.third, CFG.ARROW_3, false) end
+		elseif next(S.drawn) ~= nil then
+			clearArrows()
+		end
+		autopilotTick(session, ply)
+	end
+	local okA, errA = pcall(autoAcceptTick, session)
+	if not okA then S.status = "auto accept error: " .. tostring(errA) end
+	configTick()
+	refreshLive(session, ply)
+end
+
+task.spawn(function()
+	while alive() do
+		local ok, err = pcall(step)
+		if not ok then S.status = "loop error: " .. tostring(err) end
+		task.wait(activeTC().tick)
+	end
+end)
+
+cleanup(clearArrows)
