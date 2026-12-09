@@ -1,0 +1,871 @@
+--[[
+    NEXUS UTILITY | EMOTES ONLY
+    Lightweight build based on the user's Nexus Utility V3 file.
+
+    Included:
+      - Avatar emotes and preset emotes
+      - Search, category filter, play, and manual refresh
+      - Keyboard binding per emote
+      - Optional floating mobile emote buttons
+      - Floating button drag, resize, lock, and position reset
+      - Rebuilds the emote list / mobile buttons after respawn
+
+    Removed:
+      - Silent Aim (HK), all hook / target scan code, and FOV ring
+      - ESP, player caches, highlights, box/name/health drawing
+      - All other non-emote features and per-frame update loops
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TextChatService = game:GetService("TextChatService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local GENV = (getgenv and getgenv()) or _G
+
+local PRESETS = {"wave", "cheer", "laugh", "dance", "dance2", "dance3", "point"}
+local Bindings, KeyOwners = {}, {}
+local AvatarEmotes, Entries = {}, {}
+local MobileSelected, MobileButtons, MobilePositions = {}, {}, {}
+
+local MobileButtonSize = 46
+local MobileLocked = false
+local DragState = nil
+local LastDragged = {}
+local BindingTarget = nil
+local CurrentFilter = "ALL"
+local SearchQuery = ""
+local SelectedEmote = "wave"
+local EmoteDropdown, EmoteStatusControl, MobileSizeStatusControl
+local EmoteRefreshGeneration = 0
+local nexusLib, nexusWindow, nexusScreen
+local mobileLayer
+local connections = {}
+local RuntimeAlive = true
+
+local KEY = "NexusUtility_EmotesOnly"
+
+local function track(connection)
+    if connection then
+        connections[#connections + 1] = connection
+    end
+    return connection
+end
+
+-- Shut down an earlier copy before creating the new UI.
+for _, oldKey in ipairs({"NexusUtility_Emote_HK_ESP", KEY}) do
+    local previous = GENV[oldKey]
+    if type(previous) == "table" and type(previous.teardown) == "function" then
+        pcall(previous.teardown)
+    end
+end
+
+local handle = {}
+GENV[KEY] = handle
+
+local function notify(title, content, duration)
+    if nexusLib and type(nexusLib.Notify) == "function" then
+        pcall(function()
+            nexusLib:Notify({
+                title = title or "Nexus Utility",
+                content = content or "",
+                duration = duration or 3,
+            })
+        end)
+    end
+end
+
+local function setControlText(control, value)
+    if not control then return end
+    pcall(function()
+        if type(control.Set) == "function" then
+            control:Set(value)
+        elseif type(control.SetText) == "function" then
+            control:SetText(value)
+        end
+    end)
+end
+
+local function make(tab, kind, config)
+    if not tab then return nil end
+    local ok, control = pcall(function()
+        return tab["Create" .. kind](tab, config)
+    end)
+    if not ok then
+        warn("[Nexus Utility] Could not create " .. tostring(kind) .. ": " .. tostring(control))
+        return nil
+    end
+    return control
+end
+
+local function first(value)
+    if type(value) == "table" then return value[1] end
+    return value
+end
+
+local function getHumanoid(character)
+    character = character or LocalPlayer.Character
+    if not character then return nil end
+    return character:FindFirstChildOfClass("Humanoid")
+end
+
+local function sendEmoteCommand(name)
+    local message = "/e " .. name
+    local channels = TextChatService:FindFirstChild("TextChannels")
+
+    if channels then
+        local general = channels:FindFirstChild("RBXGeneral")
+        if general and general:IsA("TextChannel") then
+            local ok = pcall(function() general:SendAsync(message) end)
+            if ok then return true end
+        end
+
+        for _, channel in ipairs(channels:GetChildren()) do
+            if channel:IsA("TextChannel") then
+                local ok = pcall(function() channel:SendAsync(message) end)
+                if ok then return true end
+            end
+        end
+    end
+
+    local legacy = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+    local remote = legacy and legacy:FindFirstChild("SayMessageRequest")
+    if remote then
+        local ok = pcall(function() remote:FireServer(message, "All") end)
+        if ok then return true end
+    end
+
+    return false
+end
+
+local function playEmote(name, isPreset)
+    if not RuntimeAlive or type(name) ~= "string" or name == "" then return end
+
+    local humanoid = getHumanoid()
+    if not humanoid then
+        setControlText(EmoteStatusControl, "Character not ready")
+        return
+    end
+
+    task.spawn(function()
+        local success, result = pcall(function()
+            return humanoid:PlayEmoteAsync(name)
+        end)
+
+        if success and result then
+            setControlText(EmoteStatusControl, "Playing: " .. name)
+            return
+        end
+
+        if isPreset and sendEmoteCommand(name) then
+            setControlText(EmoteStatusControl, "Command sent: " .. name)
+        elseif isPreset then
+            setControlText(EmoteStatusControl, "Chat emotes unavailable")
+        else
+            setControlText(EmoteStatusControl, "Emote unavailable: " .. name)
+        end
+    end)
+end
+
+local function rebuildEntries()
+    local nextEntries = {}
+
+    for _, name in pairs(AvatarEmotes) do
+        if type(name) == "string" then
+            nextEntries[#nextEntries + 1] = {
+                name = name,
+                kind = "AVATAR",
+                preset = false,
+            }
+        end
+    end
+
+    for _, name in ipairs(PRESETS) do
+        if not AvatarEmotes[string.lower(name)] then
+            nextEntries[#nextEntries + 1] = {
+                name = name,
+                kind = "PRESET",
+                preset = true,
+            }
+        end
+    end
+
+    table.sort(nextEntries, function(a, b)
+        return string.lower(a.name) < string.lower(b.name)
+    end)
+    Entries = nextEntries
+
+    if #Entries > 0 then
+        local selectedStillExists = false
+        for _, entry in ipairs(Entries) do
+            if entry.name == SelectedEmote then
+                selectedStillExists = true
+                break
+            end
+        end
+        if not selectedStillExists then
+            SelectedEmote = Entries[1].name
+        end
+    end
+end
+
+local function refreshEmoteData(preserveExisting)
+    local humanoid = getHumanoid()
+    if not humanoid then
+        rebuildEntries()
+        return false, 0
+    end
+
+    local descriptionRead = false
+    local freshAvatarEmotes = {}
+    local okDescription, description = pcall(function()
+        return humanoid:GetAppliedDescription()
+    end)
+
+    if okDescription and description then
+        local okEmotes, data = pcall(function()
+            return description:GetEmotes()
+        end)
+        if okEmotes and type(data) == "table" then
+            descriptionRead = true
+            for name, ids in pairs(data) do
+                if type(name) == "string" and type(ids) == "table" and #ids > 0 then
+                    freshAvatarEmotes[string.lower(name)] = name
+                end
+            end
+        end
+    end
+
+    if descriptionRead then
+        -- If the character description was read successfully, update the cache.
+        -- The retry loop below waits longer after respawn before this is called.
+        AvatarEmotes = freshAvatarEmotes
+    elseif not preserveExisting then
+        AvatarEmotes = {}
+    end
+
+    rebuildEntries()
+    return descriptionRead, #freshAvatarEmotes
+end
+
+local function filteredEmoteNames()
+    local result = {}
+    local query = string.lower(SearchQuery or "")
+
+    for _, entry in ipairs(Entries) do
+        local categoryMatches = CurrentFilter == "ALL" or CurrentFilter == entry.kind
+        local textMatches = query == "" or string.find(string.lower(entry.name), query, 1, true) ~= nil
+        if categoryMatches and textMatches then
+            result[#result + 1] = entry.name
+        end
+    end
+
+    if #result == 0 then result[1] = "(no matching emotes)" end
+    return result
+end
+
+local function getSelectedEntry()
+    for _, entry in ipairs(Entries) do
+        if entry.name == SelectedEmote then return entry end
+    end
+    return nil
+end
+
+local function renderEmoteDropdown()
+    if not EmoteDropdown then return end
+
+    local options = filteredEmoteNames()
+    local selectedExists = table.find(options, SelectedEmote) ~= nil
+    if not selectedExists then
+        SelectedEmote = options[1]
+    end
+
+    pcall(function()
+        EmoteDropdown:Refresh(options, true)
+    end)
+    pcall(function()
+        if type(EmoteDropdown.Set) == "function" then
+            EmoteDropdown:Set(SelectedEmote)
+        end
+    end)
+
+    setControlText(EmoteStatusControl, "Showing " .. tostring(#Entries) .. " emotes")
+end
+
+local function renderMobileButtons()
+    if not RuntimeAlive then return end
+
+    if not mobileLayer or not mobileLayer.Parent then
+        local existing = PlayerGui:FindFirstChild("NexusUtilityMobileEmotes")
+        if existing and existing:IsA("ScreenGui") then
+            mobileLayer = existing
+        else
+            mobileLayer = nil
+        end
+    end
+
+    if not mobileLayer then return end
+
+    for _, button in pairs(MobileButtons) do
+        pcall(function() button:Destroy() end)
+    end
+    table.clear(MobileButtons)
+
+    if not mobileLayer.Enabled then return end
+
+    local selected = {}
+    for _, entry in ipairs(Entries) do
+        if MobileSelected[entry.name] then
+            selected[#selected + 1] = entry
+        end
+    end
+
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(400, 800)
+
+    for index, entry in ipairs(selected) do
+        local name = entry.name
+        local width = MobileButtonSize * 2.15
+        local height = MobileButtonSize
+        local button = Instance.new("TextButton")
+        button.Name = "Mobile_" .. name
+        button.Size = UDim2.fromOffset(width, height)
+
+        local position = MobilePositions[name]
+        if not position then
+            position = UDim2.fromOffset(
+                math.max(0, viewport.X - width - 12),
+                math.max(8, viewport.Y - 105 - index * (MobileButtonSize + 8))
+            )
+            MobilePositions[name] = position
+        end
+
+        local x = math.clamp(position.X.Offset, 0, math.max(0, viewport.X - width))
+        local y = math.clamp(position.Y.Offset, 0, math.max(0, viewport.Y - height))
+        button.Position = UDim2.fromOffset(x, y)
+        MobilePositions[name] = button.Position
+        button.BackgroundColor3 = Color3.fromRGB(47, 75, 135)
+        button.BorderSizePixel = 0
+        button.Text = name
+        button.TextColor3 = Color3.new(1, 1, 1)
+        button.TextSize = math.max(10, height * 0.24)
+        button.Font = Enum.Font.GothamBold
+        button.TextTruncate = Enum.TextTruncate.AtEnd
+        button.ZIndex = 45
+        button.Parent = mobileLayer
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 10)
+        corner.Parent = button
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(100, 140, 220)
+        stroke.Thickness = 1
+        stroke.Parent = button
+
+        MobileButtons[name] = button
+
+        button.Activated:Connect(function()
+            if LastDragged[name] and os.clock() < LastDragged[name] then return end
+            playEmote(name, entry.preset)
+        end)
+
+        button.InputBegan:Connect(function(input)
+            if MobileLocked then return end
+            local inputType = input.UserInputType
+            if inputType == Enum.UserInputType.Touch or inputType == Enum.UserInputType.MouseButton1 then
+                DragState = {
+                    button = button,
+                    name = name,
+                    start = input.Position,
+                    startPos = button.Position,
+                    inputType = inputType,
+                    moved = false,
+                }
+            end
+        end)
+    end
+end
+
+local function updateMobileSizes()
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(400, 800)
+
+    for name, button in pairs(MobileButtons) do
+        local width = MobileButtonSize * 2.15
+        local height = MobileButtonSize
+        button.Size = UDim2.fromOffset(width, height)
+        button.TextSize = math.max(10, MobileButtonSize * 0.24)
+        local x = math.clamp(button.Position.X.Offset, 0, math.max(0, viewport.X - width))
+        local y = math.clamp(button.Position.Y.Offset, 0, math.max(0, viewport.Y - height))
+        button.Position = UDim2.fromOffset(x, y)
+        MobilePositions[name] = button.Position
+    end
+
+    setControlText(MobileSizeStatusControl, "Floating button size: " .. tostring(MobileButtonSize) .. " px")
+end
+
+local function changeMobileButtonSize(delta)
+    MobileButtonSize = math.clamp(MobileButtonSize + delta, 36, 78)
+    updateMobileSizes()
+    renderMobileButtons()
+end
+
+local function setMobileButtonsLocked(value)
+    MobileLocked = value and true or false
+    if MobileLocked then DragState = nil end
+    notify("Mobile Emotes", MobileLocked and "Floating buttons locked" or "Floating buttons unlocked", 1.5)
+end
+
+local function resetMobilePositions()
+    table.clear(MobilePositions)
+    renderMobileButtons()
+end
+
+local function createMobileLayer()
+    if mobileLayer and mobileLayer.Parent then
+        mobileLayer.Enabled = UserInputService.TouchEnabled
+        return mobileLayer
+    end
+
+    local old = PlayerGui:FindFirstChild("NexusUtilityMobileEmotes")
+    if old and old:IsA("ScreenGui") then
+        pcall(function() old:Destroy() end)
+    end
+
+    mobileLayer = Instance.new("ScreenGui")
+    mobileLayer.Name = "NexusUtilityMobileEmotes"
+    mobileLayer.ResetOnSpawn = false
+    mobileLayer.DisplayOrder = 999
+    mobileLayer.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    mobileLayer.Enabled = UserInputService.TouchEnabled
+    mobileLayer.Parent = PlayerGui
+    return mobileLayer
+end
+
+local function addEmoteMobileButton()
+    local entry = getSelectedEntry()
+    if not entry then return end
+
+    MobileSelected[entry.name] = not MobileSelected[entry.name]
+    if not MobileSelected[entry.name] then
+        MobilePositions[entry.name] = nil
+    end
+
+    renderMobileButtons()
+    notify("Mobile Emote", entry.name .. (MobileSelected[entry.name] and " added" or " removed"), 2)
+end
+
+local function bindSelectedEmote()
+    local entry = getSelectedEntry()
+    if not entry then return end
+
+    if not UserInputService.KeyboardEnabled then
+        setControlText(EmoteStatusControl, "Keyboard unavailable on this device")
+        return
+    end
+
+    BindingTarget = entry.name
+    setControlText(EmoteStatusControl, "Press a key for " .. entry.name .. " (Esc cancels, Backspace clears)")
+end
+
+local function clearSelectedBinding()
+    if not SelectedEmote then return end
+    local old = Bindings[SelectedEmote]
+    if old then KeyOwners[old] = nil end
+    Bindings[SelectedEmote] = nil
+    setControlText(EmoteStatusControl, "Key binding cleared")
+end
+
+local function teardown()
+    if not RuntimeAlive then return end
+    RuntimeAlive = false
+    EmoteRefreshGeneration += 1
+
+    for index = #connections, 1, -1 do
+        pcall(function() connections[index]:Disconnect() end)
+    end
+    table.clear(connections)
+
+    if mobileLayer and mobileLayer.Parent then
+        pcall(function() mobileLayer:Destroy() end)
+    end
+    mobileLayer = nil
+
+    if nexusWindow then
+        pcall(function()
+            if not nexusWindow.unloaded then nexusWindow:Unload() end
+        end)
+    end
+    if nexusScreen and nexusScreen.Parent then
+        pcall(function() nexusScreen:Destroy() end)
+    end
+
+    if GENV[KEY] == handle then
+        GENV[KEY] = nil
+    end
+end
+handle.teardown = teardown
+
+-- One set of input listeners for keyboard shortcuts and mobile dragging.
+track(UserInputService.InputBegan:Connect(function(input, processed)
+    if input.UserInputType == Enum.UserInputType.Keyboard then
+        local key = input.KeyCode.Name
+
+        if BindingTarget then
+            if key == "Escape" then
+                BindingTarget = nil
+                setControlText(EmoteStatusControl, "Binding cancelled")
+                return
+            end
+
+            if key == "Backspace" then
+                local old = Bindings[BindingTarget]
+                if old then KeyOwners[old] = nil end
+                Bindings[BindingTarget] = nil
+                BindingTarget = nil
+                setControlText(EmoteStatusControl, "Key removed")
+                return
+            end
+
+            local old = Bindings[BindingTarget]
+            if old then KeyOwners[old] = nil end
+            local previousName = KeyOwners[key]
+            if previousName then Bindings[previousName] = nil end
+            Bindings[BindingTarget] = key
+            KeyOwners[key] = BindingTarget
+            BindingTarget = nil
+            setControlText(EmoteStatusControl, "Key assigned: " .. key)
+            return
+        end
+
+        if processed or UserInputService:GetFocusedTextBox() then return end
+        local name = KeyOwners[key]
+        if name then
+            local isPreset = false
+            for _, presetName in ipairs(PRESETS) do
+                if presetName == name then
+                    isPreset = true
+                    break
+                end
+            end
+            playEmote(name, isPreset)
+        end
+    end
+end))
+
+track(UserInputService.InputChanged:Connect(function(input)
+    local data = DragState
+    if not data or MobileLocked then return end
+
+    local touch = data.inputType == Enum.UserInputType.Touch
+        and input.UserInputType == Enum.UserInputType.Touch
+    local mouse = data.inputType == Enum.UserInputType.MouseButton1
+        and input.UserInputType == Enum.UserInputType.MouseMovement
+    if not touch and not mouse then return end
+
+    local delta = input.Position - data.start
+    if delta.Magnitude > 5 then
+        data.moved = true
+        LastDragged[data.name] = os.clock() + 0.4
+    end
+
+    if data.moved and data.button and data.button.Parent then
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        local viewport = camera.ViewportSize
+        local width = data.button.AbsoluteSize.X
+        local height = data.button.AbsoluteSize.Y
+        local x = math.clamp(data.startPos.X.Offset + delta.X, 0, math.max(0, viewport.X - width))
+        local y = math.clamp(data.startPos.Y.Offset + delta.Y, 0, math.max(0, viewport.Y - height))
+        data.button.Position = UDim2.fromOffset(x, y)
+        MobilePositions[data.name] = data.button.Position
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    local data = DragState
+    if not data then return end
+
+    local touch = data.inputType == Enum.UserInputType.Touch
+        and input.UserInputType == Enum.UserInputType.Touch
+    local mouse = data.inputType == Enum.UserInputType.MouseButton1
+        and input.UserInputType == Enum.UserInputType.MouseButton1
+
+    if touch or mouse then
+        if data.moved then LastDragged[data.name] = os.clock() + 0.4 end
+        DragState = nil
+    end
+end))
+
+local function createNexusWindow()
+    local urls = {
+        "https://sirius.menu/gen2",
+        "https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua",
+    }
+    local source
+
+    for _, url in ipairs(urls) do
+        local ok, result = pcall(game.HttpGet, game, url)
+        if ok and type(result) == "string" and #result > 100 then
+            source = result
+            break
+        end
+    end
+
+    if not source then
+        error("Could not download the Nexus/Rayfield UI library")
+    end
+
+    local loader = loadstring or load
+    if type(loader) ~= "function" then
+        error("Executor does not provide loadstring")
+    end
+
+    local okLoad, lib = pcall(function()
+        return loader(source)()
+    end)
+    if not okLoad or type(lib) ~= "table" then
+        error("Could not initialize Rayfield: " .. tostring(lib))
+    end
+    nexusLib = lib
+
+    local okWindow, window = pcall(function()
+        return lib:CreateWindow({
+            name = "Nexus Utility",
+            subtitle = "Emotes Only",
+            showName = "Nexus Utility",
+            sidebarLayout = true,
+            profile = "Free",
+            theme = {
+                AccentColor = Color3.fromRGB(165, 80, 255),
+                AccentStroke = Color3.fromRGB(40, 40, 40),
+                AccentGlow = 0.1,
+                TextColor = Color3.fromRGB(220, 220, 220),
+                BackgroundColor = Color3.fromRGB(12, 12, 12),
+                ElementColor = Color3.fromRGB(20, 20, 20),
+            },
+            configuration = {
+                autoSave = false,
+                autoLoad = false,
+                fileName = "NexusUtility_EmotesOnly",
+            },
+        })
+    end)
+
+    if not okWindow or not window then
+        error("Could not create Nexus window: " .. tostring(window))
+    end
+    nexusWindow = window
+
+    local okScreen, screen = pcall(function() return window.screenGui end)
+    if okScreen and typeof(screen) == "Instance" and screen:IsA("ScreenGui") then
+        nexusScreen = screen
+    end
+
+    local emoteTab = window:CreateTab({name = "Emotes"})
+    make(emoteTab, "Section", {name = "Avatar Emotes + Presets"})
+
+    make(emoteTab, "Input", {
+        name = "Search emotes",
+        placeholder = "Type part of an emote name",
+        callback = function(value)
+            SearchQuery = tostring(value or "")
+            renderEmoteDropdown()
+        end,
+    })
+
+    make(emoteTab, "Dropdown", {
+        name = "Emote category",
+        options = {"ALL", "AVATAR", "PRESET"},
+        currentOption = CurrentFilter,
+        callback = function(value)
+            local picked = tostring(first(value) or "ALL")
+            if picked == "ALL" or picked == "AVATAR" or picked == "PRESET" then
+                CurrentFilter = picked
+                renderEmoteDropdown()
+            end
+        end,
+    })
+
+    EmoteDropdown = make(emoteTab, "Dropdown", {
+        name = "Select emote",
+        options = filteredEmoteNames(),
+        currentOption = SelectedEmote,
+        callback = function(value)
+            local selected = first(value)
+            if type(selected) == "string" and selected ~= "(no matching emotes)" then
+                SelectedEmote = selected
+            end
+        end,
+    })
+
+    EmoteStatusControl = make(emoteTab, "Text", {
+        name = "Status",
+        text = "Loading emotes...",
+    })
+
+    make(emoteTab, "Button", {
+        name = "Play selected emote",
+        callback = function()
+            local entry = getSelectedEntry()
+            if entry then
+                playEmote(entry.name, entry.preset)
+            else
+                notify("Emotes", "Select a valid emote first", 2)
+            end
+        end,
+    })
+
+    make(emoteTab, "Button", {
+        name = "Refresh emote list",
+        callback = function()
+            refreshEmoteData(false)
+            renderEmoteDropdown()
+            renderMobileButtons()
+        end,
+    })
+
+    make(emoteTab, "Button", {
+        name = "Add / remove mobile button",
+        callback = addEmoteMobileButton,
+    })
+
+    make(emoteTab, "Button", {
+        name = "Bind key to selected emote",
+        callback = bindSelectedEmote,
+    })
+
+    make(emoteTab, "Button", {
+        name = "Clear selected emote key",
+        callback = clearSelectedBinding,
+    })
+
+    make(emoteTab, "Section", {name = "Floating Mobile Emote Buttons"})
+    MobileSizeStatusControl = make(emoteTab, "Text", {
+        name = "Button size",
+        text = "Floating button size: " .. tostring(MobileButtonSize) .. " px",
+    })
+
+    make(emoteTab, "Button", {
+        name = "Decrease mobile button size",
+        callback = function() changeMobileButtonSize(-4) end,
+    })
+
+    make(emoteTab, "Button", {
+        name = "Increase mobile button size",
+        callback = function() changeMobileButtonSize(4) end,
+    })
+
+    make(emoteTab, "Toggle", {
+        name = "Lock floating mobile buttons",
+        value = MobileLocked,
+        callback = setMobileButtonsLocked,
+    })
+
+    make(emoteTab, "Button", {
+        name = "Reset mobile button positions",
+        callback = resetMobilePositions,
+    })
+
+    make(emoteTab, "Text", {
+        name = "Mobile button note",
+        text = "Add or remove the selected emote above. Drag floating buttons in-game; lock them here when positioning is finished.",
+    })
+
+    make(emoteTab, "Button", {
+        name = "Unload Nexus Utility",
+        callback = teardown,
+    })
+end
+
+local function scheduleEmoteRefresh(character)
+    EmoteRefreshGeneration += 1
+    local generation = EmoteRefreshGeneration
+
+    task.spawn(function()
+        character = character or LocalPlayer.Character
+        if not character then return end
+
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+            or character:WaitForChild("Humanoid", 12)
+        if not humanoid then return end
+
+        local descriptionWasReadable = false
+        -- On respawn, the avatar description can replicate after the Humanoid.
+        -- Retry briefly without clearing the current dropdown or mobile buttons.
+        for attempt = 1, 10 do
+            if not RuntimeAlive or generation ~= EmoteRefreshGeneration then return end
+            if LocalPlayer.Character ~= character then return end
+
+            local okDescription, description = pcall(function()
+                return humanoid:GetAppliedDescription()
+            end)
+            if okDescription and description then
+                local okEmotes, data = pcall(function()
+                    return description:GetEmotes()
+                end)
+                if okEmotes and type(data) == "table" then
+                    descriptionWasReadable = true
+                    if next(data) ~= nil then break end
+                end
+            end
+            task.wait(0.35)
+        end
+
+        if not RuntimeAlive or generation ~= EmoteRefreshGeneration then return end
+        if descriptionWasReadable then
+            refreshEmoteData(true)
+            renderEmoteDropdown()
+        end
+
+        -- Recreate the independent ScreenGui and its chosen buttons after respawn.
+        createMobileLayer()
+        renderMobileButtons()
+    end)
+end
+
+-- Initial load: show presets immediately while avatar emotes are resolving.
+rebuildEntries()
+createMobileLayer()
+
+local okMenu, menuError = pcall(createNexusWindow)
+if not okMenu then
+    warn("[Nexus Utility] UI error: " .. tostring(menuError))
+    notify("Nexus Utility", "UI failed to load: " .. tostring(menuError), 5)
+end
+
+renderEmoteDropdown()
+setControlText(MobileSizeStatusControl, "Floating button size: " .. tostring(MobileButtonSize) .. " px")
+renderMobileButtons()
+
+track(LocalPlayer.CharacterAdded:Connect(function(character)
+    scheduleEmoteRefresh(character)
+end))
+
+track(LocalPlayer.CharacterAppearanceLoaded:Connect(function(character)
+    scheduleEmoteRefresh(character)
+end))
+
+-- Rebuild the mobile layer if it is externally removed; this is event-based,
+-- not a polling loop, so it does not continuously consume frame time.
+track(PlayerGui.ChildRemoved:Connect(function(child)
+    if child.Name == "NexusUtilityMobileEmotes" and RuntimeAlive then
+        task.defer(function()
+            if not RuntimeAlive then return end
+            if not PlayerGui:FindFirstChild("NexusUtilityMobileEmotes") then
+                mobileLayer = nil
+                createMobileLayer()
+                renderMobileButtons()
+            end
+        end)
+    end
+end))
+
+if LocalPlayer.Character then
+    scheduleEmoteRefresh(LocalPlayer.Character)
+end
+
+print("[Nexus Utility] Emotes-only build loaded")
