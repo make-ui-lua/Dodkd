@@ -1,0 +1,1157 @@
+--[[
+    GRAY MAP ULTRA V2
+    Universal Roblox client-side visual optimizer
+    Intended for Delta / client-side execution.
+
+    Features:
+      - SAFE / BALANCED / ULTRA / GRAY MAP presets
+      - Local shadow and post-effect reduction
+      - Optional foliage hiding
+      - Optional gray ground / terrain
+      - MeshPart Performance render fidelity
+      - Optional texture hiding
+      - Optional distance-based culling for supported visual effects
+      - FPS + average frame-time monitor
+      - Restore original client-side properties
+      - Batched object queue and automatic new-object detection
+      - Player/NPC character protection
+
+    Notes:
+      - This changes visuals on this client only.
+      - It does not modify server state, networking, or game logic.
+      - It does not delete map objects.
+      - Some games may recreate or overwrite visual properties.
+]]
+
+--==================================================
+-- SERVICES
+--==================================================
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+
+--==================================================
+-- CONFIGURATION
+--==================================================
+
+local CONFIG = {
+    GRAY = Color3.fromRGB(125, 125, 125),
+
+    -- How many objects are processed before yielding.
+    BATCH_SIZE = 250,
+
+    -- Distance culling only affects supported visual effects.
+    FAR_EFFECT_DISTANCE = 300,
+    DISTANCE_SCAN_INTERVAL = 1.5,
+
+    -- UI name
+    GUI_NAME = "GrayMapUltraV2"
+}
+
+local PRESETS = {
+    SAFE = {
+        shadows = true,
+        lighting = true,
+        effects = false,
+        foliage = false,
+        gray = false,
+        mesh = false,
+        textures = false,
+        distanceCull = true
+    },
+
+    BALANCED = {
+        shadows = true,
+        lighting = true,
+        effects = false,
+        foliage = true,
+        gray = false,
+        mesh = true,
+        textures = false,
+        distanceCull = true
+    },
+
+    ULTRA = {
+        shadows = true,
+        lighting = true,
+        effects = true,
+        foliage = true,
+        gray = false,
+        mesh = true,
+        textures = false,
+        distanceCull = false
+    },
+
+    ["GRAY MAP"] = {
+        shadows = true,
+        lighting = true,
+        effects = true,
+        foliage = true,
+        gray = true,
+        mesh = true,
+        textures = false,
+        distanceCull = false
+    }
+}
+
+--==================================================
+-- STOP PREVIOUS COPY
+--==================================================
+
+_G.GRAY_ULTRA_V2_TOKEN = (_G.GRAY_ULTRA_V2_TOKEN or 0) + 1
+local TOKEN = _G.GRAY_ULTRA_V2_TOKEN
+
+if _G.GRAY_ULTRA_V2_CONNECTIONS then
+    for _, connection in ipairs(_G.GRAY_ULTRA_V2_CONNECTIONS) do
+        pcall(function()
+            connection:Disconnect()
+        end)
+    end
+end
+
+_G.GRAY_ULTRA_V2_CONNECTIONS = {}
+
+local function keepConnection(connection)
+    table.insert(_G.GRAY_ULTRA_V2_CONNECTIONS, connection)
+end
+
+local function isRunning()
+    return TOKEN == _G.GRAY_ULTRA_V2_TOKEN
+end
+
+-- Remove the previous UI if this script is executed again.
+local function getUIParent()
+    local ok, result = pcall(function()
+        if typeof(gethui) == "function" then
+            return gethui()
+        end
+        return LocalPlayer:WaitForChild("PlayerGui")
+    end)
+
+    if ok and result then
+        return result
+    end
+
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local UIParent = getUIParent()
+
+pcall(function()
+    local old = UIParent:FindFirstChild(CONFIG.GUI_NAME)
+    if old then
+        old:Destroy()
+    end
+end)
+
+--==================================================
+-- CURRENT STATE
+--==================================================
+
+local enabled = true
+local activeMode = "GRAY MAP"
+local activeSettings = {}
+
+local function copySettings(source)
+    local result = {}
+    for key, value in pairs(source) do
+        result[key] = value
+    end
+    return result
+end
+
+activeSettings = copySettings(PRESETS[activeMode])
+
+-- Weak keys avoid keeping removed instances alive only for snapshots.
+local originalValues = setmetatable({}, { __mode = "k" })
+local trackedEffects = setmetatable({}, { __mode = "k" })
+
+-- Special key used to store original Terrain material colors.
+local MATERIAL_COLORS_KEY = {}
+
+--==================================================
+-- ORIGINAL VALUE / RESTORE SYSTEM
+--==================================================
+
+local function remember(instance, property)
+    if not instance then
+        return
+    end
+
+    local properties = originalValues[instance]
+    if not properties then
+        properties = {}
+        originalValues[instance] = properties
+    end
+
+    if properties[property] ~= nil then
+        return
+    end
+
+    local ok, value = pcall(function()
+        return instance[property]
+    end)
+
+    if ok then
+        properties[property] = value
+    end
+end
+
+local function setProperty(instance, property, value)
+    if not instance then
+        return
+    end
+
+    remember(instance, property)
+
+    pcall(function()
+        instance[property] = value
+    end)
+end
+
+local function rememberMaterialColor(terrain, material)
+    if not terrain then
+        return
+    end
+
+    local properties = originalValues[terrain]
+    if not properties then
+        properties = {}
+        originalValues[terrain] = properties
+    end
+
+    local saved = properties[MATERIAL_COLORS_KEY]
+    if not saved then
+        saved = {}
+        properties[MATERIAL_COLORS_KEY] = saved
+    end
+
+    if saved[material] ~= nil then
+        return
+    end
+
+    local ok, color = pcall(function()
+        return terrain:GetMaterialColor(material)
+    end)
+
+    if ok then
+        saved[material] = color
+    end
+end
+
+local function setTerrainMaterialColor(terrain, material, color)
+    rememberMaterialColor(terrain, material)
+
+    pcall(function()
+        terrain:SetMaterialColor(material, color)
+    end)
+end
+
+local function restoreAll()
+    for instance, properties in pairs(originalValues) do
+        for property, originalValue in pairs(properties) do
+            if property == MATERIAL_COLORS_KEY then
+                for material, originalColor in pairs(originalValue) do
+                    pcall(function()
+                        instance:SetMaterialColor(material, originalColor)
+                    end)
+                end
+            else
+                pcall(function()
+                    instance[property] = originalValue
+                end)
+            end
+        end
+
+        originalValues[instance] = nil
+    end
+
+    trackedEffects = setmetatable({}, { __mode = "k" })
+end
+
+--==================================================
+-- NAME / OBJECT DETECTION
+--==================================================
+
+local FOLIAGE_WORDS = {
+    "leaf", "leaves", "foliage", "bush",
+    "grass", "plant", "shrub", "flower",
+    "vegetation", "tree"
+}
+
+local GROUND_WORDS = {
+    "ground", "floor", "baseplate", "terrain",
+    "road", "sidewalk", "pavement", "asphalt",
+    "concrete", "path", "street", "field",
+    "sand", "dirt", "parking"
+}
+
+local function hasWord(name, words)
+    local normalized = " " .. string.lower(name):gsub("[^%w]+", " ") .. " "
+
+    for _, word in ipairs(words) do
+        if normalized:find(" " .. word .. " ", 1, true) then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function isFoliage(instance)
+    local current = instance
+
+    for _ = 1, 5 do
+        if not current or current == Workspace then
+            break
+        end
+
+        if hasWord(current.Name, FOLIAGE_WORDS) then
+            return true
+        end
+
+        local lowerName = string.lower(current.Name)
+        if lowerName:match("^tree[%d_%-]") or
+           lowerName:match("^leaf") or
+           lowerName:match("^grass") or
+           lowerName:match("^bush") then
+            return true
+        end
+
+        current = current.Parent
+    end
+
+    return false
+end
+
+-- Protect player characters and NPC models with Humanoids.
+local function isCharacterOrNPC(instance)
+    local current = instance
+
+    for _ = 1, 8 do
+        if not current or current == Workspace then
+            break
+        end
+
+        if current:IsA("Model") then
+            if current:FindFirstChildOfClass("Humanoid")
+                or Players:GetPlayerFromCharacter(current) then
+                return true
+            end
+        end
+
+        current = current.Parent
+    end
+
+    return false
+end
+
+local function isGround(instance)
+    if hasWord(instance.Name, GROUND_WORDS) then
+        return true
+    end
+
+    local material = instance.Material
+    if material == Enum.Material.Grass
+        or material == Enum.Material.LeafyGrass
+        or material == Enum.Material.Ground
+        or material == Enum.Material.Asphalt
+        or material == Enum.Material.Concrete then
+        return true
+    end
+
+    -- Only use a conservative size check for very large, flat map surfaces.
+    local horizontal = math.abs(instance.CFrame.UpVector.Y) > 0.95
+    local veryLargeFloor =
+        horizontal
+        and instance.Size.Y <= 4
+        and instance.Size.X >= 80
+        and instance.Size.Z >= 80
+
+    return veryLargeFloor
+end
+
+--==================================================
+-- LIGHTING
+--==================================================
+
+local function optimizeLighting()
+    if not activeSettings.lighting and not activeSettings.shadows and not activeSettings.gray then
+        return
+    end
+
+    if activeSettings.shadows then
+        setProperty(Lighting, "GlobalShadows", false)
+        setProperty(Lighting, "EnvironmentDiffuseScale", 0)
+        setProperty(Lighting, "EnvironmentSpecularScale", 0)
+    end
+
+    if activeSettings.gray then
+        setProperty(Lighting, "Ambient", CONFIG.GRAY)
+        setProperty(Lighting, "OutdoorAmbient", CONFIG.GRAY)
+        setProperty(Lighting, "FogColor", CONFIG.GRAY)
+    end
+
+    if activeSettings.lighting then
+        for _, object in ipairs(Lighting:GetDescendants()) do
+            if object:IsA("PostEffect") then
+                setProperty(object, "Enabled", false)
+            end
+        end
+    end
+end
+
+--==================================================
+-- TERRAIN
+--==================================================
+
+local TERRAIN_MATERIALS = {
+    Enum.Material.Grass,
+    Enum.Material.LeafyGrass,
+    Enum.Material.Ground,
+    Enum.Material.Concrete,
+    Enum.Material.Asphalt
+}
+
+local function optimizeTerrain()
+    local terrain = Workspace:FindFirstChildOfClass("Terrain")
+    if not terrain then
+        return
+    end
+
+    if activeSettings.foliage then
+        setProperty(terrain, "Decoration", false)
+    end
+
+    if activeSettings.lighting then
+        setProperty(terrain, "WaterWaveSize", 0)
+        setProperty(terrain, "WaterWaveSpeed", 0)
+        setProperty(terrain, "WaterReflectance", 0)
+    end
+
+    if activeSettings.gray then
+        for _, material in ipairs(TERRAIN_MATERIALS) do
+            setTerrainMaterialColor(terrain, material, CONFIG.GRAY)
+        end
+    end
+end
+
+--==================================================
+-- EFFECT OPTIMIZATION
+--==================================================
+
+local function isSupportedEffect(object)
+    return object:IsA("ParticleEmitter")
+        or object:IsA("Trail")
+        or object:IsA("Beam")
+        or object:IsA("Smoke")
+        or object:IsA("Fire")
+        or object:IsA("Sparkles")
+end
+
+local function optimizeEffect(object)
+    if not isSupportedEffect(object) then
+        return
+    end
+
+    if activeSettings.effects then
+        setProperty(object, "Enabled", false)
+        return
+    end
+
+    if activeSettings.distanceCull then
+        remember(object, "Enabled")
+        trackedEffects[object] = true
+    end
+end
+
+local function getEffectPosition(object)
+    local parent = object.Parent
+    if not parent then
+        return nil
+    end
+
+    if parent:IsA("BasePart") then
+        return parent.Position
+    elseif parent:IsA("Attachment") then
+        return parent.WorldPosition
+    end
+
+    return nil
+end
+
+local function updateDistanceEffects()
+    if not enabled or not activeSettings.distanceCull or activeSettings.effects then
+        return
+    end
+
+    local camera = Workspace.CurrentCamera
+    if not camera then
+        return
+    end
+
+    local cameraPosition = camera.CFrame.Position
+
+    for object in pairs(trackedEffects) do
+        if object and object.Parent then
+            local properties = originalValues[object]
+            local originalEnabled = properties and properties.Enabled
+
+            if originalEnabled == true then
+                local position = getEffectPosition(object)
+                local shouldEnable = false
+
+                if position then
+                    local distance = (position - cameraPosition).Magnitude
+                    shouldEnable = distance <= CONFIG.FAR_EFFECT_DISTANCE
+                end
+
+                pcall(function()
+                    object.Enabled = shouldEnable
+                end)
+            end
+        end
+    end
+end
+
+--==================================================
+-- PART / TEXTURE OPTIMIZATION
+--==================================================
+
+local function optimizePart(object)
+    if not object:IsA("BasePart") then
+        return
+    end
+
+    if isCharacterOrNPC(object) then
+        return
+    end
+
+    if activeSettings.shadows then
+        setProperty(object, "CastShadow", false)
+        setProperty(object, "Reflectance", 0)
+    end
+
+    if activeSettings.foliage and isFoliage(object) then
+        setProperty(object, "LocalTransparencyModifier", 1)
+        return
+    end
+
+    if activeSettings.gray and isGround(object) then
+        setProperty(object, "Material", Enum.Material.SmoothPlastic)
+        setProperty(object, "Color", CONFIG.GRAY)
+
+        setProperty(object, "TopSurface", Enum.SurfaceType.Smooth)
+        setProperty(object, "BottomSurface", Enum.SurfaceType.Smooth)
+        setProperty(object, "LeftSurface", Enum.SurfaceType.Smooth)
+        setProperty(object, "RightSurface", Enum.SurfaceType.Smooth)
+        setProperty(object, "FrontSurface", Enum.SurfaceType.Smooth)
+        setProperty(object, "BackSurface", Enum.SurfaceType.Smooth)
+    end
+
+    if activeSettings.mesh and object:IsA("MeshPart") then
+        setProperty(object, "RenderFidelity", Enum.RenderFidelity.Performance)
+    end
+end
+
+local function optimizeTexture(object)
+    if not activeSettings.textures then
+        return
+    end
+
+    if object:IsA("Decal") or object:IsA("Texture") then
+        setProperty(object, "Transparency", 1)
+    end
+end
+
+--==================================================
+-- OBJECT ROUTER
+--==================================================
+
+local function optimizeObject(object)
+    if not enabled or not isRunning() or not object then
+        return
+    end
+
+    if object:IsA("BasePart") and isCharacterOrNPC(object) then
+        return
+    end
+
+    optimizeEffect(object)
+    optimizePart(object)
+    optimizeTexture(object)
+
+    if object:IsA("PostEffect") and activeSettings.lighting then
+        setProperty(object, "Enabled", false)
+
+    elseif object:IsA("Sky") and activeSettings.gray then
+        setProperty(object, "SkyboxTint", CONFIG.GRAY)
+        setProperty(object, "CelestialBodiesShown", false)
+        setProperty(object, "StarCount", 0)
+
+    elseif object:IsA("Atmosphere") and activeSettings.lighting then
+        setProperty(object, "Density", 0)
+        setProperty(object, "Haze", 0)
+        setProperty(object, "Glare", 0)
+
+        if activeSettings.gray then
+            setProperty(object, "Color", CONFIG.GRAY)
+            setProperty(object, "Decay", CONFIG.GRAY)
+        end
+
+    elseif object:IsA("Clouds") and activeSettings.lighting then
+        setProperty(object, "Cover", 0)
+        setProperty(object, "Density", 0)
+
+    elseif object:IsA("ForceField") and activeSettings.effects then
+        setProperty(object, "Visible", false)
+    end
+end
+
+--==================================================
+-- BATCHED QUEUE (HEAD / TAIL)
+--==================================================
+
+local queue = {}
+local queued = setmetatable({}, { __mode = "k" })
+local queueHead = 1
+local queueTail = 0
+local workerRunning = false
+
+local startQueueWorker
+
+local function enqueue(object)
+    if not enabled or not isRunning() or not object or queued[object] then
+        return
+    end
+
+    queued[object] = true
+    queueTail = queueTail + 1
+    queue[queueTail] = object
+
+    if startQueueWorker then
+        startQueueWorker()
+    end
+end
+
+startQueueWorker = function()
+    if workerRunning or not enabled or not isRunning() then
+        return
+    end
+
+    workerRunning = true
+
+    task.spawn(function()
+        local processed = 0
+
+        while isRunning() and enabled and queueHead <= queueTail do
+            local object = queue[queueHead]
+            queue[queueHead] = nil
+            queueHead = queueHead + 1
+
+            if object then
+                queued[object] = nil
+
+                if object.Parent then
+                    optimizeObject(object)
+                end
+            end
+
+            processed = processed + 1
+            if processed % CONFIG.BATCH_SIZE == 0 then
+                task.wait()
+            end
+        end
+
+        if queueHead > queueTail then
+            queue = {}
+            queueHead = 1
+            queueTail = 0
+        end
+
+        workerRunning = false
+
+        -- Restart if new objects arrived while the worker was finishing.
+        if enabled and isRunning() and queueHead <= queueTail then
+            startQueueWorker()
+        end
+    end)
+end
+
+local function queueAllObjects()
+    if not enabled then
+        return
+    end
+
+    local descendants = Workspace:GetDescendants()
+
+    for index, object in ipairs(descendants) do
+        if not enabled or not isRunning() then
+            break
+        end
+
+        enqueue(object)
+
+        if index % CONFIG.BATCH_SIZE == 0 then
+            task.wait()
+        end
+    end
+
+    local lightingDescendants = Lighting:GetDescendants()
+
+    for index, object in ipairs(lightingDescendants) do
+        if not enabled or not isRunning() then
+            break
+        end
+
+        enqueue(object)
+
+        if index % CONFIG.BATCH_SIZE == 0 then
+            task.wait()
+        end
+    end
+end
+
+--==================================================
+-- APPLY / CHANGE MODES
+--==================================================
+
+local function applySceneSettings()
+    if not enabled then
+        return
+    end
+
+    optimizeLighting()
+    optimizeTerrain()
+
+    if activeSettings.shadows then
+        -- Global settings are handled by optimizeLighting.
+    end
+
+    if activeSettings.gray then
+        pcall(function()
+            setProperty(Workspace, "GlobalWind", Vector3.zero)
+        end)
+    end
+
+    queueAllObjects()
+end
+
+local function refreshCurrentMode()
+    restoreAll()
+    trackedEffects = setmetatable({}, { __mode = "k" })
+    applySceneSettings()
+end
+
+local function setMode(modeName)
+    local preset = PRESETS[modeName]
+    if not preset then
+        return
+    end
+
+    restoreAll()
+    activeMode = modeName
+    activeSettings = copySettings(preset)
+    enabled = true
+
+    trackedEffects = setmetatable({}, { __mode = "k" })
+    applySceneSettings()
+end
+
+local function clearPendingQueue()
+    queue = {}
+    queued = setmetatable({}, { __mode = "k" })
+    queueHead = 1
+    queueTail = 0
+end
+
+local function restoreAndStop()
+    enabled = false
+    clearPendingQueue()
+    restoreAll()
+end
+
+--==================================================
+-- AUTO-DETECTION FOR NEW OBJECTS
+--==================================================
+
+keepConnection(Workspace.DescendantAdded:Connect(function(object)
+    if enabled then
+        enqueue(object)
+    end
+end))
+
+keepConnection(Lighting.DescendantAdded:Connect(function(object)
+    if enabled then
+        enqueue(object)
+    end
+end))
+
+-- Keep the local character protected after respawns.
+keepConnection(LocalPlayer.CharacterAdded:Connect(function()
+    -- Character parts are excluded by isCharacterOrNPC().
+end))
+
+--==================================================
+-- UI CREATION
+--==================================================
+
+local gui = Instance.new("ScreenGui")
+gui.Name = CONFIG.GUI_NAME
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = UIParent
+
+local frame = Instance.new("Frame")
+frame.Name = "Main"
+frame.Size = UDim2.fromOffset(338, 350)
+frame.Position = UDim2.new(0.5, -169, 0.5, -175)
+frame.BackgroundColor3 = Color3.fromRGB(25, 27, 32)
+frame.BorderSizePixel = 0
+frame.Parent = gui
+
+local frameCorner = Instance.new("UICorner")
+frameCorner.CornerRadius = UDim.new(0, 12)
+frameCorner.Parent = frame
+
+local frameStroke = Instance.new("UIStroke")
+frameStroke.Color = Color3.fromRGB(85, 90, 100)
+frameStroke.Thickness = 1
+frameStroke.Transparency = 0.2
+frameStroke.Parent = frame
+
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, 0, 0, 40)
+topBar.BackgroundColor3 = Color3.fromRGB(38, 41, 48)
+topBar.BorderSizePixel = 0
+topBar.Parent = frame
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 12)
+topCorner.Parent = topBar
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -20, 1, 0)
+title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1
+title.Text = "GRAY MAP ULTRA V2"
+title.TextColor3 = Color3.fromRGB(240, 242, 245)
+title.TextSize = 15
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = topBar
+
+local stats = Instance.new("TextLabel")
+stats.Size = UDim2.new(1, -24, 0, 25)
+stats.Position = UDim2.fromOffset(12, 45)
+stats.BackgroundTransparency = 1
+stats.Text = "FPS: -- | FRAME: -- ms"
+stats.TextColor3 = Color3.fromRGB(190, 195, 205)
+stats.TextSize = 12
+stats.Font = Enum.Font.Gotham
+stats.TextXAlignment = Enum.TextXAlignment.Left
+stats.Parent = frame
+
+local modeLabel = Instance.new("TextLabel")
+modeLabel.Size = UDim2.new(1, -24, 0, 18)
+modeLabel.Position = UDim2.fromOffset(12, 70)
+modeLabel.BackgroundTransparency = 1
+modeLabel.Text = "PERFORMANCE PRESETS"
+modeLabel.TextColor3 = Color3.fromRGB(145, 152, 164)
+modeLabel.TextSize = 10
+modeLabel.Font = Enum.Font.GothamBold
+modeLabel.TextXAlignment = Enum.TextXAlignment.Left
+modeLabel.Parent = frame
+
+local function createButton(text, position, size, callback)
+    local button = Instance.new("TextButton")
+    button.Size = size
+    button.Position = position
+    button.BackgroundColor3 = Color3.fromRGB(53, 57, 66)
+    button.BorderSizePixel = 0
+    button.AutoButtonColor = true
+    button.Text = text
+    button.TextColor3 = Color3.fromRGB(235, 238, 242)
+    button.TextSize = 11
+    button.Font = Enum.Font.GothamSemibold
+    button.Parent = frame
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 7)
+    corner.Parent = button
+
+    button.MouseButton1Click:Connect(callback)
+    return button
+end
+
+local modeButtons = {}
+local updateControls
+
+local modeNames = { "SAFE", "BALANCED", "ULTRA", "GRAY MAP" }
+
+for index, modeName in ipairs(modeNames) do
+    local selectedMode = modeName
+
+    local button = createButton(
+        selectedMode,
+        UDim2.fromOffset(12 + ((index - 1) * 80), 91),
+        UDim2.fromOffset(74, 28),
+        function()
+            setMode(selectedMode)
+            updateControls()
+        end
+    )
+
+    modeButtons[selectedMode] = button
+end
+
+local toggleButtons = {}
+local toggleLabels = {}
+
+local toggleInfo = {
+    { key = "effects", label = "EFFECTS", x = 12, y = 130 },
+    { key = "foliage", label = "FOLIAGE", x = 171, y = 130 },
+    { key = "shadows", label = "SHADOWS", x = 12, y = 168 },
+    { key = "gray", label = "GRAY GROUND", x = 171, y = 168 },
+    { key = "mesh", label = "LOW MESH", x = 12, y = 206 },
+    { key = "textures", label = "HIDE TEXTURES", x = 171, y = 206 },
+    { key = "distanceCull", label = "FAR FX", x = 12, y = 244 }
+}
+
+local function toggleFeature(key)
+    if not enabled then
+        enabled = true
+        activeSettings = copySettings(PRESETS[activeMode])
+    end
+
+    activeSettings[key] = not activeSettings[key]
+    refreshCurrentMode()
+    updateControls()
+end
+
+for _, info in ipairs(toggleInfo) do
+    local key = info.key
+    local label = info.label
+    local x = info.x
+    local y = info.y
+
+    local button = createButton(
+        label .. ": OFF",
+        UDim2.fromOffset(x, y),
+        UDim2.fromOffset(155, 30),
+        function()
+            toggleFeature(key)
+        end
+    )
+
+    toggleButtons[key] = button
+    toggleLabels[key] = label
+end
+
+local restoreButton = createButton(
+    "RESTORE ORIGINAL",
+    UDim2.fromOffset(171, 244),
+    UDim2.fromOffset(155, 30),
+    function()
+        restoreAndStop()
+        updateControls()
+    end
+)
+
+local rescanButton = createButton(
+    "RE-SCAN MAP",
+    UDim2.fromOffset(12, 283),
+    UDim2.fromOffset(155, 28),
+    function()
+        if not enabled then
+            setMode(activeMode)
+        else
+            queueAllObjects()
+        end
+
+        updateControls()
+    end
+)
+
+local reopenButton
+
+local hideButton = createButton(
+    "HIDE PANEL",
+    UDim2.fromOffset(171, 283),
+    UDim2.fromOffset(155, 28),
+    function()
+        frame.Visible = false
+        if reopenButton then
+            reopenButton.Visible = true
+        end
+    end
+)
+
+reopenButton = Instance.new("TextButton")
+reopenButton.Name = "ReopenButton"
+reopenButton.Size = UDim2.fromOffset(112, 32)
+reopenButton.Position = UDim2.new(0, 12, 0.5, 0)
+reopenButton.BackgroundColor3 = Color3.fromRGB(38, 41, 48)
+reopenButton.BorderSizePixel = 0
+reopenButton.Text = "GRAY MAP V2"
+reopenButton.TextColor3 = Color3.fromRGB(240, 242, 245)
+reopenButton.TextSize = 11
+reopenButton.Font = Enum.Font.GothamBold
+reopenButton.Visible = false
+reopenButton.Parent = gui
+
+local reopenCorner = Instance.new("UICorner")
+reopenCorner.CornerRadius = UDim.new(0, 8)
+reopenCorner.Parent = reopenButton
+
+reopenButton.MouseButton1Click:Connect(function()
+    frame.Visible = true
+    reopenButton.Visible = false
+end)
+
+--==================================================
+-- UI STATE
+--==================================================
+
+updateControls = function()
+    for modeName, button in pairs(modeButtons) do
+        if modeName == activeMode and enabled then
+            button.BackgroundColor3 = Color3.fromRGB(92, 105, 122)
+        else
+            button.BackgroundColor3 = Color3.fromRGB(53, 57, 66)
+        end
+    end
+
+    for key, button in pairs(toggleButtons) do
+        local value = enabled and activeSettings[key] == true
+        button.Text = (toggleLabels[key] or string.upper(key)) .. ": " .. (value and "ON" or "OFF")
+        button.BackgroundColor3 = value
+            and Color3.fromRGB(66, 91, 78)
+            or Color3.fromRGB(53, 57, 66)
+    end
+
+    if enabled then
+        restoreButton.Text = "RESTORE ORIGINAL"
+    else
+        restoreButton.Text = "RESTORED"
+    end
+end
+
+--==================================================
+-- DRAGGABLE PANEL (MOUSE + TOUCH)
+--==================================================
+
+local dragging = false
+local dragInput = nil
+local dragStart = nil
+local startPosition = nil
+
+topBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+
+        dragging = true
+        dragStart = input.Position
+        startPosition = frame.Position
+
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+topBar.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+
+keepConnection(UserInputService.InputChanged:Connect(function(input)
+    if dragging and dragInput and input == dragInput then
+        local delta = input.Position - dragStart
+
+        frame.Position = UDim2.new(
+            startPosition.X.Scale,
+            startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale,
+            startPosition.Y.Offset + delta.Y
+        )
+    end
+end))
+
+--==================================================
+-- FPS / FRAME TIME MONITOR
+--==================================================
+
+local frameCount = 0
+local frameTimeTotal = 0
+local measureStart = os.clock()
+
+keepConnection(RunService.RenderStepped:Connect(function(deltaTime)
+    frameCount = frameCount + 1
+    frameTimeTotal = frameTimeTotal + deltaTime
+
+    local now = os.clock()
+    local elapsed = now - measureStart
+
+    if elapsed >= 1 then
+        local fps = frameCount / elapsed
+        local averageFrameTime = frameCount > 0
+            and (frameTimeTotal / frameCount) * 1000
+            or 0
+
+        local stateText = enabled and activeMode or "RESTORED"
+
+        stats.Text = string.format(
+            "FPS: %d | FRAME: %.1f ms | %s",
+            math.floor(fps + 0.5),
+            averageFrameTime,
+            stateText
+        )
+
+        frameCount = 0
+        frameTimeTotal = 0
+        measureStart = now
+    end
+end))
+
+--==================================================
+-- DISTANCE EFFECT WORKER
+--==================================================
+
+task.spawn(function()
+    while isRunning() do
+        task.wait(CONFIG.DISTANCE_SCAN_INTERVAL)
+
+        if enabled and activeSettings.distanceCull and not activeSettings.effects then
+            updateDistanceEffects()
+        end
+    end
+end)
+
+--==================================================
+-- START
+--==================================================
+
+optimizeLighting()
+optimizeTerrain()
+queueAllObjects()
+updateControls()
+
+print("====================================")
+print("GRAY MAP ULTRA V2: ENABLED")
+print("Mode: " .. activeMode)
+print("Client-side visual optimization only")
+print("Restore Original is available in the panel")
+print("====================================")
