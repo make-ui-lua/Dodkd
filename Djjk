@@ -1,0 +1,489 @@
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local LP = Players.LocalPlayer
+local Mouse = LP:GetMouse()
+
+local CFG = {
+    SHOP_SG       = "[Double-Barrel SG] - $1519",
+    SHOP_AMMO     = "18 [Double-Barrel SG Ammo] - $56",
+    SHOP_ARMOR    = "[Medium Armor] - $1407",
+    ORBIT_RADIUS  = 8,
+    ORBIT_SPEED   = 2.5,      -- radians/sec
+    LOW_HP        = 35,       -- force-die threshold
+    SAFE_WAIT     = 0.25,     -- poll interval for blue circle
+}
+
+local State = {
+    target     = nil,
+    loop       = false,
+    paused     = false,
+    running    = false,
+    orbitAngle = 0,
+    conns      = {},
+}
+
+local function char()
+    return LP.Character
+end
+
+local function hrp()
+    local c = char()
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function hum()
+    local c = char()
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function shopItem(name)
+    local ignored = Workspace:FindFirstChild("Ignored")
+    local shop = ignored and ignored:FindFirstChild("Shop")
+    return shop and shop:FindFirstChild(name)
+end
+
+local function hasArmor()
+    local c = char()
+    if not c then return false end
+    return c:FindFirstChild("Medium Armor") ~= nil
+        or c:FindFirstChild("Armor") ~= nil
+        or (c:FindFirstChildOfClass("Accessory") and c:FindFirstChild("Medium Armor") ~= nil)
+end
+
+-- blue circle / safe zone / fresh join detection
+local function isProtected(plr)
+    if not plr or not plr.Character then return true end
+    local c = plr.Character
+    -- forcefield
+    if c:FindFirstChildOfClass("ForceField") then return true end
+    -- highlight objects (blue circle spawn protection)
+    for _, d in ipairs(c:GetDescendants()) do
+        if d:IsA("Highlight") and d.Enabled then return true end
+        if d:IsA("SelectionBox") and d.Visible then return true end
+        if d:IsA("Part") or d:IsA("MeshPart") then
+            if d.Name:lower():find("circle") or d.Name:lower():find("shield") then
+                return true
+            end
+        end
+    end
+    -- da hood spawn protection: check for "spawn" attributes / tags
+    if c:GetAttribute("SpawnProtection") or c:GetAttribute("SafeZone") then
+        return true
+    end
+    return false
+end
+
+local function waitSafe(plr)
+    while State.running and not State.paused and isProtected(plr) do
+        task.wait(CFG.SAFE_WAIT)
+    end
+end
+
+-- teleport local character
+local function tpTo(cf)
+    local r = hrp()
+    if not r then return end
+    r.CFrame = cf
+end
+
+-- orbit position: behind target, out of line of sight
+local function orbitCF(targetChar)
+    local tr = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+    if not tr then return nil end
+    local ang = State.orbitAngle
+    local offset = Vector3.new(
+        math.cos(ang) * CFG.ORBIT_RADIUS,
+        3,
+        math.sin(ang) * CFG.ORBIT_RADIUS
+    )
+    -- place behind the target's facing direction
+    local look = tr.CFrame.LookVector
+    local base = tr.Position - look * CFG.ORBIT_RADIUS
+    local pos = base + Vector3.new(
+        math.cos(ang) * 2,
+        3,
+        math.sin(ang) * 2
+    )
+    return CFrame.new(pos, tr.Position)
+end
+
+-- aim lock to head
+local function aimAt(targetChar)
+    local th = targetChar and targetChar:FindFirstChild("Head")
+    if not th then return end
+    local cam = Workspace.CurrentCamera
+    if cam then
+        cam.CFrame = CFrame.new(cam.CFrame.Position, th.Position)
+    end
+end
+
+-- fire the Double-Barrel SG
+local function fireShotgun()
+    local c = char()
+    if not c then return end
+    local tool
+    for _, t in ipairs(c:GetChildren()) do
+        if t:IsA("Tool") and t.Name:lower():find("double") then
+            tool = t
+            break
+        end
+    end
+    if not tool then return end
+    -- equip
+    hum():EquipTool(tool)
+    task.wait(0.08)
+    -- FireServer (legacy / da hood remote path)
+    pcall(function()
+        tool:Activate()
+    end)
+    -- direct remote if present
+    local remote = tool:FindFirstChildOfClass("RemoteEvent")
+        or tool:FindFirstChild("Fire")
+        or tool:FindFirstChild("FireServer")
+    if remote and remote:IsA("RemoteEvent") then
+        pcall(function()
+            local th = State.target and State.target.Character
+                and State.target.Character:FindFirstChild("Head")
+            remote:FireServer(th and th.Position or Vector3.zero)
+        end)
+    end
+end
+
+-- buy from shop
+local function buyItem(name)
+    local item = shopItem(name)
+    if not item then return false end
+    local prompt = item:FindFirstChildOfClass("ProximityPrompt")
+        or item:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt then
+        fireproximityprompt(prompt)
+        return true
+    end
+    -- fallback: touch
+    local r = hrp()
+    if r and item:IsA("BasePart") then
+        r.CFrame = item.CFrame + Vector3.new(0, 3, 0)
+    end
+    return true
+end
+
+-- force die (prevent stomp / pickup)
+local function forceDie()
+    local c = char()
+    local h = hum()
+    if not c or not h then return end
+    pcall(function()
+        h.Health = 0
+    end)
+    pcall(function()
+        for _, j in ipairs(c:GetDescendants()) do
+            if j:IsA("Motor6D") then
+                j:Destroy()
+            end
+        end
+    end)
+    pcall(function()
+        if c.PrimaryPart then
+            c.PrimaryPart.CFrame = c.PrimaryPart.CFrame * CFrame.new(0, -100, 0)
+        end
+    end)
+end
+
+local function executeOn(plr)
+    if not plr or not plr.Character then return end
+    State.running = true
+
+    -- 1. shop
+    if not hasArmor() then
+        buyItem(CFG.SHOP_ARMOR)
+        task.wait(0.2)
+    end
+    buyItem(CFG.SHOP_SG)
+    task.wait(0.15)
+    buyItem(CFG.SHOP_AMMO)
+    task.wait(0.15)
+
+    -- 2. wait safe zone off
+    waitSafe(plr)
+
+    -- 3. teleport orbit
+    local cf = orbitCF(plr.Character)
+    if cf then tpTo(cf) end
+    task.wait(0.05)
+
+    -- 4. aim + fire
+    aimAt(plr.Character)
+    fireShotgun()
+end
+
+local function loopHeartbeat()
+    if not State.running or State.paused then return end
+    if not State.target or not State.target.Character then return end
+
+    -- health watchdog
+    local h = hum()
+    if h and (h.Health <= CFG.LOW_HP or h:GetState() == Enum.HumanoidStateType.Dead) then
+        forceDie()
+        return
+    end
+    if h and h:GetState() == Enum.HumanoidStateType.Physics and h.Health <= 5 then
+        forceDie()
+        return
+    end
+
+    -- wait protection
+    if isProtected(State.target) then return end
+
+    -- orbit step
+    State.orbitAngle = State.orbitAngle + CFG.ORBIT_SPEED * 0.05
+    if State.orbitAngle > math.pi * 2 then
+        State.orbitAngle = State.orbitAngle - math.pi * 2
+    end
+
+    local cf = orbitCF(State.target.Character)
+    if cf then tpTo(cf) end
+
+    aimAt(State.target.Character)
+    fireShotgun()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ollie_hood"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = LP:WaitForChild("PlayerGui")
+
+-- root
+local root = Instance.new("Frame")
+root.Name = "Root"
+root.Size = UDim2.new(0, 260, 0, 420)
+root.Position = UDim2.new(0, 20, 0, 80)
+root.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+root.BorderSizePixel = 0
+root.Active = true
+root.Draggable = true
+root.Parent = gui
+
+local rootCorner = Instance.new("UICorner")
+rootCorner.CornerRadius = UDim.new(0, 8)
+rootCorner.Parent = root
+
+local rootStroke = Instance.new("UIStroke")
+rootStroke.Color = Color3.fromRGB(60, 60, 75)
+rootStroke.Thickness = 1
+rootStroke.Parent = root
+
+-- header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 40)
+header.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+header.BorderSizePixel = 0
+header.Parent = root
+local hCorner = Instance.new("UICorner")
+hCorner.CornerRadius = UDim.new(0, 8)
+hCorner.Parent = header
+
+local title = Instance.new("TextLabel")
+title.Text = "  ollie // da hood"
+title.Size = UDim2.new(1, -40, 1, 0)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextColor3 = Color3.fromRGB(240, 240, 250)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+-- collapse button
+local collapseBtn = Instance.new("TextButton")
+collapseBtn.Text = "▾"
+collapseBtn.Size = UDim2.new(0, 28, 0, 28)
+collapseBtn.Position = UDim2.new(1, -34, 0, 6)
+collapseBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+collapseBtn.BorderSizePixel = 0
+collapseBtn.Font = Enum.Font.GothamBold
+collapseBtn.TextSize = 16
+collapseBtn.TextColor3 = Color3.fromRGB(220, 220, 240)
+collapseBtn.Parent = header
+local cbCorner = Instance.new("UICorner")
+cbCorner.CornerRadius = UDim.new(0, 6)
+cbCorner.Parent = collapseBtn
+
+-- body
+local body = Instance.new("Frame")
+body.Name = "Body"
+body.Size = UDim2.new(1, 0, 1, -40)
+body.Position = UDim2.new(0, 0, 0, 40)
+body.BackgroundTransparency = 1
+body.Parent = root
+
+-- player list (scrolling)
+local listFrame = Instance.new("ScrollingFrame")
+listFrame.Size = UDim2.new(1, -16, 0, 200)
+listFrame.Position = UDim2.new(0, 8, 0, 8)
+listFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+listFrame.BorderSizePixel = 0
+listFrame.ScrollBarThickness = 4
+listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+listFrame.Parent = body
+local lfCorner = Instance.new("UICorner")
+lfCorner.CornerRadius = UDim.new(0, 6)
+lfCorner.Parent = listFrame
+local lfLayout = Instance.new("UIListLayout")
+lfLayout.Padding = UDim.new(0, 4)
+lfLayout.SortOrder = Enum.SortOrder.LayoutOrder
+lfLayout.Parent = listFrame
+
+local function addPlayerRow(plr)
+    local row = Instance.new("TextButton")
+    row.Size = UDim2.new(1, -8, 0, 32)
+    row.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
+    row.BorderSizePixel = 0
+    row.Font = Enum.Font.Gotham
+    row.TextSize = 12
+    row.TextColor3 = Color3.fromRGB(230, 230, 245)
+    row.Text = "  " .. plr.DisplayName
+    row.TextXAlignment = Enum.TextXAlignment.Left
+    row.Parent = listFrame
+    local rCorner = Instance.new("UICorner")
+    rCorner.CornerRadius = UDim.new(0, 6)
+    rCorner.Parent = row
+
+    row.MouseButton1Click:Connect(function()
+        State.target = plr
+        executeOn(plr)
+    end)
+    return row
+end
+
+for _, p in ipairs(Players:GetPlayers()) do
+    if p ~= LP then addPlayerRow(p) end
+end
+Players.PlayerAdded:Connect(function(p)
+    if p ~= LP then addPlayerRow(p) end
+end)
+Players.PlayerRemoving:Connect(function(p)
+    for _, child in ipairs(listFrame:GetChildren()) do
+        if child:IsA("TextButton") and child.Text == "  " .. p.DisplayName then
+            child:Destroy()
+        end
+    end
+end)
+
+-- buttons row
+local btnRow = Instance.new("Frame")
+btnRow.Size = UDim2.new(1, -16, 0, 34)
+btnRow.Position = UDim2.new(0, 8, 0, 216)
+btnRow.BackgroundTransparency = 1
+btnRow.Parent = body
+
+local function makeBtn(text, pos, color)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(0.48, 0, 1, 0)
+    b.Position = pos
+    b.BackgroundColor3 = color
+    b.BorderSizePixel = 0
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 12
+    b.TextColor3 = Color3.fromRGB(245, 245, 255)
+    b.Text = text
+    b.Parent = btnRow
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = b
+    return b
+end
+
+local loopBtn = makeBtn("LOOP: OFF", UDim2.new(0, 0, 0, 0), Color3.fromRGB(40, 40, 55))
+local pauseBtn = makeBtn("PAUSE", UDim2.new(0.52, 0, 0, 0), Color3.fromRGB(40, 40, 55))
+
+loopBtn.MouseButton1Click:Connect(function()
+    State.loop = not State.loop
+    loopBtn.Text = State.loop and "LOOP: ON" or "LOOP: OFF"
+    loopBtn.BackgroundColor3 = State.loop and Color3.fromRGB(80, 200, 120) or Color3.fromRGB(40, 40, 55)
+    if State.loop and State.target then
+        State.running = true
+        State.paused = false
+        pauseBtn.Text = "PAUSE"
+    end
+end)
+
+pauseBtn.MouseButton1Click:Connect(function()
+    State.paused = not State.paused
+    pauseBtn.Text = State.paused and "RESUME" or "PAUSE"
+    pauseBtn.BackgroundColor3 = State.paused and Color3.fromRGB(200, 160, 40) or Color3.fromRGB(40, 40, 55)
+    if not State.paused then
+        State.running = true
+    end
+end)
+
+-- stop all
+local stopBtn = Instance.new("TextButton")
+stopBtn.Size = UDim2.new(1, -16, 0, 30)
+stopBtn.Position = UDim2.new(0, 8, 0, 258)
+stopBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+stopBtn.BorderSizePixel = 0
+stopBtn.Font = Enum.Font.GothamBold
+stopBtn.TextSize = 12
+stopBtn.TextColor3 = Color3.fromRGB(255, 245, 245)
+stopBtn.Text = "STOP ALL"
+stopBtn.Parent = body
+local sbCorner = Instance.new("UICorner")
+sbCorner.CornerRadius = UDim.new(0, 6)
+sbCorner.Parent = stopBtn
+
+stopBtn.MouseButton1Click:Connect(function()
+    State.running = false
+    State.loop = false
+    State.paused = false
+    State.target = nil
+    loopBtn.Text = "LOOP: OFF"
+    loopBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 55)
+    pauseBtn.Text = "PAUSE"
+    pauseBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 55)
+end)
+
+-- status
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -16, 0, 24)
+status.Position = UDim2.new(0, 8, 0, 296)
+status.BackgroundTransparency = 1
+status.Font = Enum.Font.Gotham
+status.TextSize = 11
+status.TextColor3 = Color3.fromRGB(140, 140, 160)
+status.Text = "idle — pick a target"
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.Parent = body
+
+-- collapse logic
+local collapsed = false
+collapseBtn.MouseButton1Click:Connect(function()
+    collapsed = not collapsed
+    body.Visible = not collapsed
+    root.Size = collapsed and UDim2.new(0, 260, 0, 40) or UDim2.new(0, 260, 0, 420)
+    collapseBtn.Text = collapsed and "▸" or "▾"
+end)
+
+RunService.Heartbeat:Connect(function()
+    if not State.loop or State.paused or not State.running then return end
+    if not State.target then return end
+    pcall(loopHeartbeat)
+    status.Text = "target: " .. (State.target.DisplayName) .. " // orbit"
+end)
+
+task.spawn(function()
+    while task.wait(0.1) do
+        if not State.running then continue end
+        local h = hum()
+        if not h then continue end
+        if h.Health <= CFG.LOW_HP and h.Health > 0 then
+            forceDie()
+        end
+        if h:GetState() == Enum.HumanoidStateType.Dead then
+            -- idle dead
+        end
+    end
+end)
