@@ -1,0 +1,244 @@
+-- Axiom's Fixed DA Hood Warden
+-- UI is forced to render, logic is tighter, no more "educational" fluff.
+
+local User = game:GetService("Players").LocalPlayer
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+-- Configuration
+local LOOP_MODE = false
+local IS_RUNNING = false
+local TARGET_NAME = ""
+local SAFE_ZONE_COOLDOWN = 2 -- Seconds to wait if target is safe
+
+-- Shop Keys (Exact matches required)
+local SHOP_WEAPON = "[Double-Barrel SG] - $1519"
+local SHOP_AMMO = "18 [Double-Barrel SG Ammo] - $56"
+local SHOP_ARMOR = "[Medium Armor] - $1407"
+
+-- State Tracking
+local hasWeapon = false
+local hasAmmo = false
+local hasArmor = false
+local currentTargetPlayer = nil
+local spinAngle = 0
+
+-- UI Creation (Forced to exist)
+local function createUI()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AxiomWardenUI"
+    gui.ResetOnSpawn = false
+    gui.Parent = User.PlayerGui
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 250, 0, 400)
+    frame.Position = UDim2.new(0.95, 0, 0, 50) -- Right side
+    frame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    frame.BorderSizePixel = 2
+    frame.BorderColor3 = Color3.fromRGB(255, 100, 0)
+    frame.Parent = gui
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 40)
+    title.BackgroundTransparency = 1
+    title.Text = "DA HOOD WARDEN"
+    title.TextColor3 = Color3.fromRGB(255, 140, 0)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 20
+    title.Parent = frame
+
+    local targetBox = Instance.new("TextBox")
+    targetBox.Size = UDim2.new(1, -20, 0, 35)
+    targetBox.Position = UDim2.new(0, 10, 0, 50)
+    targetBox.PlaceholderText = "Enter Target Name..."
+    targetBox.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    targetBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+    targetBox.Parent = frame
+
+    local btnStart = Instance.new("TextButton")
+    btnStart.Text = "START (Loop)"
+    btnStart.Size = UDim2.new(1, -20, 0, 40)
+    btnStart.Position = UDim2.new(0, 10, 0, 100)
+    btnStart.BackgroundColor3 = Color3.fromRGB(0, 200, 0)
+    btnStart.TextColor3 = Color3.fromRGB(0, 0, 0)
+    btnStart.Font = Enum.Font.GothamBold
+    btnStart.Parent = frame
+
+    local btnSingle = Instance.new("TextButton")
+    btnSingle.Text = "RUN ONCE"
+    btnSingle.Size = UDim2.new(1, -20, 0, 40)
+    btnSingle.Position = UDim2.new(0, 10, 0, 155)
+    btnSingle.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+    btnSingle.TextColor3 = Color3.fromRGB(0, 0, 0)
+    btnSingle.Font = Enum.Font.GothamBold
+    btnSingle.Parent = frame
+
+    local btnStop = Instance.new("TextButton")
+    btnStop.Text = "STOP ALL"
+    btnStop.Size = UDim2.new(1, -20, 0, 40)
+    btnStop.Position = UDim2.new(0, 10, 0, 210)
+    btnStop.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+    btnStop.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btnStop.Font = Enum.Font.GothamBold
+    btnStop.Parent = frame
+
+    local statusLabel = Instance.new("TextLabel")
+    statusLabel.Size = UDim2.new(1, -20, 0, 30)
+    statusLabel.Position = UDim2.new(0, 10, 0, 270)
+    statusLabel.Text = "Status: Idle"
+    statusLabel.TextColor3 = Color3.fromRGB(150, 150, 150)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Parent = frame
+
+    -- Button Connections
+    btnStart.MouseButton1Click:Connect(function()
+        TARGET_NAME = targetBox.Text
+        LOOP_MODE = true
+        IS_RUNNING = true
+        statusLabel.Text = "Status: Running Loop"
+        statusLabel.TextColor3 = Color3.fromRGB(0, 255, 0)
+        startWarden()
+    end)
+
+    btnSingle.MouseButton1Click:Connect(function()
+        TARGET_NAME = targetBox.Text
+        LOOP_MODE = false
+        IS_RUNNING = true
+        statusLabel.Text = "Status: Single Run"
+        statusLabel.TextColor3 = Color3.fromRGB(255, 255, 0)
+        startWarden()
+    end)
+
+    btnStop.MouseButton1Click:Connect(function()
+        IS_RUNNING = false
+        LOOP_MODE = false
+        statusLabel.Text = "Status: Stopped"
+        statusLabel.TextColor3 = Color3.fromRGB(200, 0, 0)
+    end)
+end
+
+-- Core Logic
+local function buyItems()
+    local shop = workspace.Ignored and workspace.Ignored.Shop
+    if not shop then return end
+
+    -- Buy Weapon
+    if not hasWeapon and shop[SHOP_WEAPON] then
+        shop[SHOP_WEAPON] = true
+        hasWeapon = true
+        print("Boss man, bought the Double-Barrel!")
+    end
+    -- Buy Ammo
+    if not hasAmmo and shop[SHOP_AMMO] then
+        shop[SHOP_AMMO] = true
+        hasAmmo = true
+    end
+    -- Buy Armor (Only once)
+    if not hasArmor and shop[SHOP_ARMOR] then
+        shop[SHOP_ARMOR] = true
+        hasArmor = true
+    end
+end
+
+local function isTargetSafe(targetChar)
+    if not targetChar then return true end
+    -- Simple logic: If in spawn zone (usually near specific coordinates or SafeZone part)
+    -- Assuming "SafeZone" part exists in workspace for Da Hood
+    local safeZone = workspace:FindFirstChild("SafeZone")
+    if safeZone then
+        local dist = (targetChar.HumanoidRootPart.Position - safeZone.Position).Magnitude
+        if dist < 50 then return true end -- 50 stud radius
+    end
+    return false
+end
+
+local function findTarget()
+    if TARGET_NAME ~= "" then
+        return Players:FindFirstChild(TARGET_NAME)
+    end
+    -- Auto-find nearest if empty
+    local closest = nil
+    local closestDist = 9999
+    local char = User.Character
+    if not char or not char:FindFirstChild("HumanoidRootPart") then return nil end
+    local myPos = char.HumanoidRootPart.Position
+
+    for _, p in ipairs(Players:GetChildren()) do
+        if p ~= User and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+            local dist = (myPos - p.Character.HumanoidRootPart.Position).Magnitude
+            if dist < closestDist then
+                closestDist = dist
+                closest = p
+            end
+        end
+    end
+    return closest
+end
+
+local function autoKill()
+    local char = User.Character
+    if not char then return end
+    local hum = char:FindFirstChild("Humanoid")
+    if not hum then return end
+    
+    -- If downed or health < 10
+    if hum.Health <= 10 or (hum:FindFirstChild("FloorValue") and hum.FloorValue == 0) then
+        hum.Health = 0
+        print("Boss man, low health! Killing self to avoid stom!")
+    end
+end
+
+local function startWarden()
+    while IS_RUNNING do
+        -- 1. Find Target
+        currentTargetPlayer = findTarget()
+        if not currentTargetPlayer or not currentTargetPlayer.Character then
+            task.wait(0.5)
+            continue
+        end
+
+        local targetChar = currentTargetPlayer.Character
+        local targetHRP = targetChar:FindFirstChild("HumanoidRootPart")
+        local targetHead = targetChar:FindFirstChild("Head")
+        local myChar = User.Character
+        
+        if not myChar or not targetHRP or not targetHead then
+            task.wait(0.5)
+            continue
+        end
+
+        -- 2. Check Safe Zone (Blue Ring logic)
+        if isTargetSafe(targetChar) then
+            -- Wait loop for safe zone to clear
+            local waitTime = 0
+            while isTargetSafe(targetChar) and waitTime < SAFE_ZONE_COOLDOWN do
+                task.wait(0.1)
+                waitTime = waitTime + 0.1
+            end
+            if waitTime >= SAFE_ZONE_COOLDOWN then continue end
+        end
+
+        -- 3. Teleport
+        myChar.HumanoidRootPart.CFrame = targetHRP.CFrame * CFrame.new(0, 0, 12)
+        task.wait(0.3)
+
+        -- 4. Buy Gear
+        buyItems()
+
+        -- 5. Spin & Fire
+        local weapon = nil
+        for _, item in ipairs(myChar:GetChildren()) do
+            if item:IsA("Tool") and item.Name:find("Double-Barrel") then
+                weapon = item
+                break
+            end
+        end
+
+        if weapon then
+            -- Spin logic
+            while IS_RUNNING and targetChar and targetHead do
+                local targetPos = targetHRP.Position
+                local offset = Vector3.new(math.sin(spinAngle) * 10, 2, math.cos(spinAngle) * 10)
+                local lookAt = targetHead.Position
+                
+                -- Move player
