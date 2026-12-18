@@ -1,0 +1,868 @@
+--[[
+    AXIOM | DA HOOD TELEPORT + AIM + SHOP UI (v3)
+    Executor target: Delta (mobile/desktop)
+
+    Tabs:
+      • PLAYERS  — live player list, click to select + engage
+      • CONTROLS — Loop / Stop Loop / Stop All / Status
+
+    Flow on player click:
+      1. Buy Double-Barrel (skip if owned)
+      2. Buy ammo (once per session)
+      3. Buy Medium Armor (skip if already equipped)
+      4. Teleport to target
+      5. Orbit around target (behind them, moving)
+      6. Aim at head + FireServer through Double-Barrel
+      7. Wait out blue circle (ForceField / Safe) before firing
+      8. Auto-die if health drops low (anti-stomp / anti-pick)
+
+    Modes:
+      • Single — one shot, done
+      • Loop  — repeat teleport/orbit/aim/fire every LOOP_INTERVAL
+
+    Not included: aimbot on other weapons, auto-reload, auto-respawn.
+]]
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players      = game:GetService("Players")
+local RunService   = game:GetService("RunService")
+local UIS          = game:GetService("UserInputService")
+local LocalPlayer  = Players.LocalPlayer
+
+--// CONFIG
+local CFG = {
+    LOOP_INTERVAL       = 1.10,
+    ORBIT_RADIUS        = 5.5,
+    ORBIT_SPEED         = 9.0,     -- rad / sec
+    ORBIT_HEIGHT        = 1.5,
+    AIM_HEIGHT          = 1.5,
+    FIRE_COOLDOWN       = 0.42,
+    AUTO_DIE_HEALTH     = 28,
+    SHOP_TOUCH_DELAY    = 0.18,
+    SHOP_MOVE_DELAY     = 0.08,
+    VERIFY_TIMEOUT      = 3.5,
+    PROTECT_POLL        = 0.20,
+    TARGET_POLL         = 0.15,
+}
+
+local SHOP = {
+    DB    = "[Double-Barrel SG] - $1519",
+    Ammo  = "18 [Double-Barrel SG Ammo] - $56",
+    Armor = "[Medium Armor] - $1407",
+}
+
+--// STATE
+local State = {
+    selected    = nil,
+    loopEnabled = false,
+    busy        = false,
+    cancel      = false,
+    ammoBought  = false,
+    orbitAngle  = 0,
+    lastStatus  = "Ready",
+    autoDieOn   = true,
+}
+
+local StatusLabel
+
+local function setStatus(msg)
+    State.lastStatus = tostring(msg)
+    if StatusLabel then StatusLabel.Text = "Status: " .. State.lastStatus end
+end
+
+--// CHARACTER HELPERS
+local function getChar(p)
+    p = p or LocalPlayer
+    return p and p.Character
+end
+
+local function getRoot(p)
+    local c = getChar(p)
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHum(p)
+    local c = getChar(p)
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function getHeadPos(targetRoot)
+    local c = targetRoot.Parent
+    local head = c and c:FindFirstChild("Head")
+    if head then return head.Position end
+    return targetRoot.Position + Vector3.new(0, CFG.AIM_HEIGHT, 0)
+end
+
+--// PROTECTION CHECK (blue circle)
+local function hasProtection(p)
+    local c = getChar(p)
+    if not c then return false end
+    if c:FindFirstChildOfClass("ForceField") then return true end
+    local safe = c:FindFirstChild("Safe")
+    if safe and (safe:IsA("BoolValue") or safe:IsA("IntValue")) then
+        if safe:IsA("BoolValue") and safe.Value then return true end
+        if safe:IsA("IntValue") and safe.Value > 0 then return true end
+    end
+    for _, d in ipairs(c:GetDescendants()) do
+        if d:IsA("BoolValue") then
+            local n = string.lower(d.Name)
+            if (string.find(n, "safe") or string.find(n, "protect"))
+               and d.Value then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+--// TOOL HELPERS
+local function findGun()
+    local c  = getChar(LocalPlayer)
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    local function scan(container)
+        if not container then return nil end
+        for _, item in ipairs(container:GetChildren()) do
+            if item:IsA("Tool") and string.find(string.lower(item.Name), "double%-barrel") then
+                return item
+            end
+        end
+    end
+    return scan(c) or scan(bp)
+end
+
+local function equipGun()
+    local gun = findGun()
+    if not gun then return nil end
+    local c = getChar(LocalPlayer)
+    if not c then return gun end
+    if gun.Parent == c then return gun end
+    local hum = getHum(LocalPlayer)
+    if hum then
+        pcall(function() hum:EquipTool(gun) end)
+    end
+    return gun
+end
+
+--// SHOP TOUCH (firetouchinterest)
+local function findShopPart(itemName)
+    local ignored = workspace:FindFirstChild("Ignored")
+    local shop    = ignored and ignored:FindFirstChild("Shop")
+    local item    = shop and shop:FindFirstChild(itemName)
+    if not item then return nil, "Shop item not found: " .. itemName end
+    if item:IsA("BasePart") then return item end
+    local preferred = item:FindFirstChild("Head", true)
+        or item:FindFirstChild("Handle", true)
+        or item:FindFirstChild("Part", true)
+    if preferred and preferred:IsA("BasePart") then return preferred end
+    local anyPart = item:FindFirstChildWhichIsA("BasePart", true)
+    if anyPart then return anyPart end
+    return nil, "No BasePart in: " .. itemName
+end
+
+local function touchShop(itemName)
+    if State.cancel then return false, "Cancelled" end
+    local ft = firetouchinterest
+    if typeof(ft) ~= "function" then
+        return false, "Executor missing firetouchinterest"
+    end
+    local myRoot = getRoot(LocalPlayer)
+    if not myRoot then return false, "Character not spawned" end
+    local part, err = findShopPart(itemName)
+    if not part then return false, err end
+
+    local orig = myRoot.CFrame
+    local moved = false
+    local ok, e = pcall(function()
+        myRoot.CFrame = part.CFrame * CFrame.new(0, 2.5, 0)
+        moved = true
+        task.wait(CFG.SHOP_MOVE_DELAY)
+        ft(myRoot, part, 0)
+        task.wait(CFG.SHOP_TOUCH_DELAY)
+        ft(myRoot, part, 1)
+        task.wait(0.12)
+    end)
+    if moved and myRoot and myRoot.Parent then
+        pcall(function() myRoot.CFrame = orig end)
+    end
+    if not ok then return false, "Touch failed: " .. tostring(e) end
+    return true, "Touch sent: " .. itemName
+end
+
+local function waitFor(callback, timeout)
+    local start = os.clock()
+    repeat
+        if State.cancel then return false end
+        local ok, res = pcall(callback)
+        if ok and res then return true end
+        task.wait(0.12)
+    until os.clock() - start >= timeout
+    return false
+end
+
+--// OWNERSHIP CHECKS
+local function hasDB()
+    return findGun() ~= nil
+end
+
+local function armorValue()
+    local c = getChar(LocalPlayer)
+    local be = c and c:FindFirstChild("BodyEffects")
+    local armor = be and be:FindFirstChild("Armor")
+    if armor and (armor:IsA("NumberValue") or armor:IsA("IntValue")) then
+        return tonumber(armor.Value) or 0
+    end
+    return nil
+end
+
+local function hasArmor()
+    local v = armorValue()
+    if v and v > 0 then return true end
+    local c  = getChar(LocalPlayer)
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    local function scan(container)
+        if not container then return false end
+        for _, item in ipairs(container:GetChildren()) do
+            if string.find(string.lower(item.Name), "medium armor", 1, true) then
+                return true
+            end
+        end
+    end
+    return scan(c) or scan(bp)
+end
+
+--// LOADOUT
+local function buyLoadout()
+    if State.busy then return false end
+    State.busy = true
+    State.cancel = false
+    setStatus("Buying loadout...")
+
+    local allGood = true
+
+    -- Double-Barrel
+    if not hasDB() then
+        local ok, msg = touchShop(SHOP.DB)
+        if not ok then
+            allGood = false
+            setStatus(msg)
+        else
+            local confirmed = waitFor(hasDB, CFG.VERIFY_TIMEOUT)
+            if confirmed then setStatus("Double-Barrel confirmed")
+            else allGood = false; setStatus("DB touch sent; not confirmed") end
+        end
+    else
+        setStatus("Double-Barrel owned")
+    end
+    if State.cancel then State.busy = false; setStatus("Stopped"); return false end
+
+    -- Ammo (once per session)
+    if not State.ammoBought then
+        local ok, msg = touchShop(SHOP.Ammo)
+        if ok then State.ammoBought = true; setStatus("Ammo touch sent")
+        else allGood = false; setStatus(msg) end
+    else
+        setStatus("Ammo already bought")
+    end
+    if State.cancel then State.busy = false; setStatus("Stopped"); return false end
+
+    -- Armor
+    if hasArmor() then
+        setStatus("Medium Armor owned")
+    else
+        local ok, msg = touchShop(SHOP.Armor)
+        if not ok then
+            allGood = false; setStatus(msg)
+        else
+            local confirmed = waitFor(hasArmor, CFG.VERIFY_TIMEOUT)
+            if confirmed then setStatus("Medium Armor confirmed")
+            else allGood = false; setStatus("Armor touch sent; not confirmed") end
+        end
+    end
+
+    State.busy = false
+    if State.cancel then setStatus("Stopped"); return false end
+    setStatus(allGood and "Loadout ready" or "Loadout finished with issues")
+    return allGood
+end
+
+--// ORBIT + AIM
+local function orbitStep(targetRoot, dt)
+    local myRoot = getRoot(LocalPlayer)
+    if not myRoot or not targetRoot or not targetRoot.Parent then return end
+    State.orbitAngle = State.orbitAngle + CFG.ORBIT_SPEED * dt
+    local r = CFG.ORBIT_RADIUS
+    local off = Vector3.new(
+        math.cos(State.orbitAngle) * r,
+        0,
+        math.sin(State.orbitAngle) * r
+    )
+    local pos  = targetRoot.Position + off + Vector3.new(0, CFG.ORBIT_HEIGHT, 0)
+    local look = targetRoot.Position + Vector3.new(0, CFG.AIM_HEIGHT, 0)
+    myRoot.CFrame = CFrame.new(pos, look)
+end
+
+--// FIRESERVER
+local function fireGun(gun, targetHeadPos)
+    if not gun or not gun.Parent then return false, "no gun" end
+    local remote = gun:FindFirstChild("FireServer")
+    if not remote then
+        remote = gun:FindFirstChildWhichIsA("RemoteEvent", true)
+    end
+    if not remote then return false, "no FireServer remote" end
+    local ok = pcall(function()
+        remote:FireServer(targetHeadPos)
+    end)
+    return ok, ok and "fired" or "fire call failed"
+end
+
+--// ENGAGEMENT LOOP
+local function runEngagement(target, singleShot)
+    if State.busy then return end
+    State.busy = true
+    State.cancel = false
+    State.orbitAngle = 0
+
+    local gun = equipGun()
+    if not gun then
+        setStatus("No Double-Barrel — buy loadout first")
+        State.busy = false
+        return
+    end
+
+    local didFire = false
+    setStatus("Engaging " .. target.DisplayName)
+
+    while not State.cancel do
+        if not target.Parent then
+            setStatus("Target left server")
+            break
+        end
+        local tChar = target.Character
+        local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
+        local tHum  = tChar and tChar:FindFirstChildOfClass("Humanoid")
+
+        local alive = tRoot and tHum and tHum.Health > 0
+        local protected = tChar and hasProtection(target)
+
+        if alive and not protected then
+            -- re-equip in case it got unequipped
+            gun = equipGun() or gun
+            orbitStep(tRoot, 0.05)
+            local headPos = getHeadPos(tRoot)
+            fireGun(gun, headPos)
+            didFire = true
+            setStatus("Shooting " .. target.DisplayName)
+            task.wait(CFG.FIRE_COOLDOWN)
+        else
+            if tRoot then orbitStep(tRoot, CFG.PROTECT_POLL) end
+            setStatus(protected and "Target protected — waiting" or "Target not ready")
+            task.wait(CFG.PROTECT_POLL)
+        end
+
+        if singleShot and didFire then break end
+        if not State.loopEnabled and didFire then break end
+    end
+
+    State.busy = false
+    setStatus("Engagement ended")
+end
+
+--// AUTO-DIE
+local autoDieConn = RunService.Heartbeat:Connect(function()
+    if not State.autoDieOn then return end
+    local c = getChar(LocalPlayer)
+    if not c then return end
+    local hum = c:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if hum.Health > 0 and hum.Health <= CFG.AUTO_DIE_HEALTH then
+        pcall(function() hum.Health = 0 end)
+        pcall(function() c:BreakJoints() end)
+    end
+end)
+
+--// UI
+local function make(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+
+local function corner(o, r)
+    make("UICorner", {CornerRadius = UDim.new(0, r or 8)}, o)
+end
+
+local function stroke(o, col, tr)
+    make("UIStroke", {
+        Color = col or Color3.fromRGB(65, 105, 145),
+        Thickness = 1,
+        Transparency = tr or 0.25,
+    }, o)
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "AxiomDaHoodV3"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local parented = false
+pcall(function()
+    if typeof(gethui) == "function" then
+        ScreenGui.Parent = gethui(); parented = true
+    end
+end)
+if not parented then
+    ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local bg     = Color3.fromRGB(18, 22, 29)
+local panel  = Color3.fromRGB(27, 33, 43)
+local panel2 = Color3.fromRGB(37, 45, 57)
+local accent = Color3.fromRGB(55, 145, 235)
+local txt    = Color3.fromRGB(235, 241, 248)
+local muted  = Color3.fromRGB(155, 169, 186)
+local good   = Color3.fromRGB(70, 185, 120)
+local bad    = Color3.fromRGB(180, 65, 70)
+local warn   = Color3.fromRGB(190, 140, 55)
+
+local Main = make("Frame", {
+    Name = "Main",
+    Size = UDim2.fromOffset(340, 500),
+    Position = UDim2.new(0.5, -170, 0.5, -250),
+    BackgroundColor3 = bg,
+    BorderSizePixel = 0,
+}, ScreenGui)
+corner(Main, 12)
+stroke(Main, accent, 0.15)
+
+-- Top bar
+local TopBar = make("Frame", {
+    Size = UDim2.new(1, 0, 0, 38),
+    BackgroundColor3 = panel,
+    BorderSizePixel = 0,
+}, Main)
+corner(TopBar, 12)
+
+make("TextLabel", {
+    Size = UDim2.new(1, -82, 1, 0),
+    Position = UDim2.fromOffset(12, 0),
+    BackgroundTransparency = 1,
+    Text = "AXIOM  •  DA HOOD  v3",
+    TextColor3 = txt,
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, TopBar)
+
+local CollapseBtn = make("TextButton", {
+    Size = UDim2.fromOffset(30, 26),
+    Position = UDim2.new(1, -38, 0, 6),
+    BackgroundColor3 = accent,
+    Text = "—",
+    TextColor3 = Color3.new(1,1,1),
+    TextSize = 18,
+    Font = Enum.Font.GothamBold,
+    BorderSizePixel = 0,
+}, TopBar)
+corner(CollapseBtn, 7)
+
+-- Tab bar
+local TabBar = make("Frame", {
+    Size = UDim2.new(1, -20, 0, 30),
+    Position = UDim2.fromOffset(10, 44),
+    BackgroundColor3 = panel,
+    BorderSizePixel = 0,
+}, Main)
+corner(TabBar, 6)
+
+local function makeTabBtn(label, xScale, xOff, wScale)
+    local b = make("TextButton", {
+        Size = UDim2.new(wScale, -3, 1, -6),
+        Position = UDim2.new(xScale, xOff, 0, 3),
+        BackgroundColor3 = panel2,
+        BorderSizePixel = 0,
+        Text = label,
+        TextColor3 = txt,
+        TextSize = 11,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = true,
+    }, TabBar)
+    corner(b, 5)
+    return b
+end
+
+local PlayersTabBtn  = makeTabBtn("PLAYERS",  0, 3, 0.5)
+local ControlsTabBtn = makeTabBtn("CONTROLS", 0.5, 3, 0.5)
+
+-- Content holder
+local Content = make("Frame", {
+    Size = UDim2.new(1, -20, 1, -86),
+    Position = UDim2.fromOffset(10, 80),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+}, Main)
+
+-- PLAYERS tab
+local PlayersTab = make("Frame", {
+    Size = UDim2.new(1, 0, 1, 0),
+    Position = UDim2.fromOffset(0, 0),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+}, Content)
+
+make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 20),
+    BackgroundTransparency = 1,
+    Text = "PLAYER LIST  •  tap to select & engage",
+    TextColor3 = txt,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, PlayersTab)
+
+local PlayerList = make("ScrollingFrame", {
+    Size = UDim2.new(1, 0, 1, -66),
+    Position = UDim2.fromOffset(0, 22),
+    BackgroundColor3 = panel,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = accent,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+}, PlayersTab)
+corner(PlayerList, 8)
+make("UIListLayout", {
+    Padding = UDim.new(0, 5),
+    SortOrder = Enum.SortOrder.Name,
+}, PlayerList)
+make("UIPadding", {
+    PaddingTop = UDim.new(0, 6),
+    PaddingBottom = UDim.new(0, 6),
+    PaddingLeft = UDim.new(0, 6),
+    PaddingRight = UDim.new(0, 6),
+}, PlayerList)
+
+local SelectedLabel = make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 20),
+    Position = UDim2.new(0, 0, 1, -42),
+    BackgroundTransparency = 1,
+    Text = "Selected: none",
+    TextColor3 = muted,
+    TextSize = 11,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+}, PlayersTab)
+
+local EngageBtn = make("TextButton", {
+    Size = UDim2.new(0.5, -3, 0, 30),
+    Position = UDim2.new(0, 0, 1, -32),
+    BackgroundColor3 = Color3.fromRGB(35, 105, 170),
+    BorderSizePixel = 0,
+    Text = "ENGAGE ONCE",
+    TextColor3 = txt,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+}, PlayersTab)
+corner(EngageBtn, 7); stroke(EngageBtn, accent, 0.55)
+
+local LoopBtn = make("TextButton", {
+    Size = UDim2.new(0.5, -3, 0, 30),
+    Position = UDim2.new(0.5, 3, 1, -32),
+    BackgroundColor3 = Color3.fromRGB(120, 70, 155),
+    BorderSizePixel = 0,
+    Text = "LOOP ENGAGE",
+    TextColor3 = txt,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+}, PlayersTab)
+corner(LoopBtn, 7); stroke(LoopBtn, Color3.fromRGB(160, 95, 210), 0.55)
+
+-- CONTROLS tab
+local ControlsTab = make("Frame", {
+    Size = UDim2.new(1, 0, 1, 0),
+    Position = UDim2.fromOffset(0, 0),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Visible = false,
+}, Content)
+
+StatusLabel = make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 40),
+    Position = UDim2.fromOffset(0, 0),
+    BackgroundColor3 = panel,
+    BorderSizePixel = 0,
+    Text = "Status: Ready",
+    TextColor3 = muted,
+    TextSize = 11,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextWrapped = true,
+}, ControlsTab)
+corner(StatusLabel, 6)
+make("UIPadding", {
+    PaddingLeft = UDim.new(0, 10),
+    PaddingTop = UDim.new(0, 4),
+    PaddingRight = UDim.new(0, 10),
+}, StatusLabel)
+
+local function ctrlBtn(label, y, color, callback)
+    local b = make("TextButton", {
+        Size = UDim2.new(1, 0, 0, 40),
+        Position = UDim2.fromOffset(0, y),
+        BackgroundColor3 = color,
+        BorderSizePixel = 0,
+        Text = label,
+        TextColor3 = txt,
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = true,
+    }, ControlsTab)
+    corner(b, 8); stroke(b, color, 0.4)
+    b.Activated:Connect(callback)
+    return b
+end
+
+ctrlBtn("STOP LOOP", 50, warn, function()
+    State.loopEnabled = false
+    setStatus("Loop stopped")
+end)
+
+ctrlBtn("STOP ALL", 96, bad, function()
+    State.loopEnabled = false
+    State.cancel = true
+    State.busy = false
+    setStatus("Stop all — cancelled")
+end)
+
+ctrlBtn("AUTO-DIE: ON  (tap to toggle)", 142, Color3.fromRGB(60, 90, 60), function()
+    State.autoDieOn = not State.autoDieOn
+    setStatus("Auto-die: " .. (State.autoDieOn and "ON" or "OFF"))
+end)
+
+make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 90),
+    Position = UDim2.fromOffset(0, 190),
+    BackgroundTransparency = 1,
+    Text = "LOOP ENGAGE repeats:\n"
+        .. "  teleport → orbit → aim → fire\n"
+        .. "  waits out blue circle (ForceField/Safe)\n"
+        .. "  auto-dies if health <= " .. CFG.AUTO_DIE_HEALTH .. "\n"
+        .. "\nOrbit radius: " .. CFG.ORBIT_RADIUS .. " studs.",
+    TextColor3 = muted,
+    TextSize = 10,
+    Font = Enum.Font.Gotham,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+}, ControlsTab)
+
+-- Tab switching
+local function showTab(which)
+    if which == "players" then
+        PlayersTab.Visible = true
+        ControlsTab.Visible = false
+        PlayersTabBtn.BackgroundColor3 = accent
+        ControlsTabBtn.BackgroundColor3 = panel2
+    else
+        PlayersTab.Visible = false
+        ControlsTab.Visible = true
+        PlayersTabBtn.BackgroundColor3 = panel2
+        ControlsTabBtn.BackgroundColor3 = accent
+    end
+end
+PlayersTabBtn.Activated:Connect(function() showTab("players") end)
+ControlsTabBtn.Activated:Connect(function() showTab("controls") end)
+showTab("players")
+
+--// Player list
+local playerButtons = {}
+
+local function clearButtons()
+    for _, b in ipairs(playerButtons) do
+        if b and b.Parent then b:Destroy() end
+    end
+    table.clear(playerButtons)
+end
+
+local function selectAndEngage(player, loopMode)
+    if not player or not player.Parent then
+        setStatus("Invalid player")
+        return
+    end
+    if player == LocalPlayer then
+        setStatus("That's you")
+        return
+    end
+    State.selected = player
+    State.loopEnabled = loopMode
+    State.cancel = false
+
+    SelectedLabel.Text = "Selected: " .. player.DisplayName .. "  (@" .. player.Name .. ")"
+
+    task.spawn(function()
+        -- Buy loadout first (blocking within a task)
+        if State.busy then
+            setStatus("Already working — wait")
+            return
+        end
+        buyLoadout()
+        if State.cancel then return end
+        if not hasDB() then
+            setStatus("No Double-Barrel — aborting engage")
+            return
+        end
+        if not State.loopEnabled and loopMode == false then
+            runEngagement(player, true)
+        else
+            runEngagement(player, false)
+        end
+    end)
+end
+
+local function refreshPlayerList()
+    if not PlayerList or not PlayerList.Parent then return end
+    clearButtons()
+
+    local roster = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then table.insert(roster, p) end
+    end
+    table.sort(roster, function(a, b)
+        return string.lower(a.DisplayName) < string.lower(b.DisplayName)
+    end)
+
+    for idx, p in ipairs(roster) do
+        local isSel = State.selected == p
+        local btn = make("TextButton", {
+            Name = string.format("Player_%03d", idx),
+            Size = UDim2.new(1, -2, 0, 31),
+            BackgroundColor3 = isSel and Color3.fromRGB(36, 91, 135) or panel2,
+            BorderSizePixel = 0,
+            Text = string.format("%s  (@%s)", p.DisplayName, p.Name),
+            TextColor3 = txt,
+            TextSize = 11,
+            Font = Enum.Font.GothamSemibold,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            AutoButtonColor = true,
+        }, PlayerList)
+        corner(btn, 6)
+        make("UIPadding", {PaddingLeft = UDim.new(0, 9)}, btn)
+
+        btn.Activated:Connect(function()
+            selectAndEngage(p, false)
+        end)
+        table.insert(playerButtons, btn)
+    end
+
+    PlayerList.CanvasSize = UDim2.new(0, 0, 0, #roster * 36 + 12)
+
+    if #roster == 0 then
+        local empty = make("TextLabel", {
+            Name = "Empty",
+            Size = UDim2.new(1, -4, 0, 30),
+            BackgroundTransparency = 1,
+            Text = "No other players in server",
+            TextColor3 = muted,
+            TextSize = 11,
+            Font = Enum.Font.Gotham,
+        }, PlayerList)
+        table.insert(playerButtons, empty)
+    end
+
+    if State.selected and not State.selected.Parent then
+        State.selected = nil
+        SelectedLabel.Text = "Selected: none"
+    end
+end
+
+Players.PlayerAdded:Connect(refreshPlayerList)
+Players.PlayerRemoving:Connect(function(p)
+    if State.selected == p then
+        State.selected = nil
+        State.loopEnabled = false
+        SelectedLabel.Text = "Selected: none"
+        setStatus("Selected player left")
+    end
+    task.defer(refreshPlayerList)
+end)
+
+--// Buttons
+EngageBtn.Activated:Connect(function()
+    if not State.selected then
+        setStatus("Pick a player first")
+        return
+    end
+    selectAndEngage(State.selected, false)
+end)
+
+LoopBtn.Activated:Connect(function()
+    if not State.selected then
+        setStatus("Pick a player first")
+        return
+    end
+    selectAndEngage(State.selected, true)
+end)
+
+--// Drag
+local dragging, dragInput, dragStart, startPos
+TopBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+       or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = Main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+TopBar.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement
+       or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+UIS.InputChanged:Connect(function(input)
+    if dragging and (input == dragInput
+       or input.UserInputType == Enum.UserInputType.MouseMovement) then
+        local delta = input.Position - dragStart
+        Main.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + delta.X,
+            startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+--// Collapse
+local expandedSize = Main.Size
+local collapsed = false
+CollapseBtn.Activated:Connect(function()
+    collapsed = not collapsed
+    if collapsed then
+        for _, c in ipairs(Main:GetChildren()) do
+            if c:IsA("GuiObject") and c ~= TopBar then c.Visible = false end
+        end
+        Main.Size = UDim2.new(expandedSize.X.Scale, expandedSize.X.Offset, 0, 38)
+        CollapseBtn.Text = "+"
+    else
+        Main.Size = expandedSize
+        for _, c in ipairs(Main:GetChildren()) do
+            if c:IsA("GuiObject") then c.Visible = true end
+        end
+        CollapseBtn.Text = "—"
+        showTab(PlayersTab.Visible and "players" or "controls")
+    end
+end)
+
+--// Initial refresh
+refreshPlayerList()
+task.spawn(function()
+    while ScreenGui.Parent do
+        task.wait(3)
+        refreshPlayerList()
+    end
+end)
+
+setStatus("Ready — tap a player in PLAYERS tab")
