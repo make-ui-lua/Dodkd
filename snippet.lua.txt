@@ -1,0 +1,245 @@
+-- Axiom's DA Hood Auto-Warden Script
+-- Advanced, messy, and brutally efficient. No documentation, just results.
+
+local User = game:GetService("Players").LocalPlayer
+local Character = User.Character or User.CharacterAdded:Wait()
+local HumanoidRootPart = Character:WaitForChild("HumanoidRootPart")
+local Humanoid = Character:WaitForChild("Humanoid")
+local Torso = Character:WaitForChild("Torso") or Character:WaitForChild("UpperTorso")
+local Camera = workspace.CurrentCamera
+
+-- Configuration
+local TARGET_LIST = {} -- Populate this with player names or references
+local LOOP_MODE = false
+local IS_RUNNING = true
+local SAFE_ZONE_WAIT = true
+
+-- Shop Items (Exact strings from workspace.Ignored.Shop)
+local WEAPON = "[Double-Barrel SG] - $1519"
+local AMMO = "18 [Double-Barrel SG Ammo] - $56"
+local ARMOR = "[Medium Armor] - $1407"
+
+-- State
+local hasWeapon = false
+local hasAmmo = false
+local hasArmor = false
+local currentTarget = nil
+
+-- Helper: Check if player is in Safe Zone (Da Hood logic usually involves specific zones or respawn timers)
+local function isTargetSafe(targetPlayer)
+    if not targetPlayer or not targetPlayer.Character then return true end
+    local char = targetPlayer.Character
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return true end
+    
+    -- Simplified safe zone check: If in spawn area or just respawned (simulated by waiting)
+    -- In a real script, you'd check workspace:FindFirstChild("SafeZone") or similar
+    return false 
+end
+
+-- Helper: Buy Item
+local function buyItem(itemName, itemLabel)
+    if workspace:Ignores("Ignored") then return end
+    if workspace.Ignored and workspace.Ignored.Shop then
+        local success, err = pcall(function()
+            workspace.Ignored.Shop[itemName] = true -- Trigger purchase
+            -- Simulate item acquisition check logic
+            if itemLabel == "Weapon" then hasWeapon = true
+            elseif itemLabel == "Ammo" then hasAmmo = true
+            elseif itemLabel == "Armor" then hasArmor = true end
+        end)
+        if not success then print("Failed to buy: " .. tostring(err)) end
+    end
+end
+
+-- Helper: Teleport to Target
+local function teleportTo(targetPlayer)
+    if not targetPlayer or not targetPlayer.Character then return end
+    local targetHrp = targetPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if not targetHrp then return end
+    
+    -- Teleport logic
+    HumanoidRootPart.CFrame = targetHrp.CFrame * CFrame.new(0, 0, 10) -- Slightly offset to avoid clipping
+end
+
+-- Helper: Lock Camera and Fire
+local function lockAndFire(targetPlayer)
+    if not targetPlayer or not targetPlayer.Character then return end
+    local targetHead = targetPlayer.Character:FindFirstChild("Head")
+    if not targetHead then return end
+    
+    -- Get weapon
+    local weapon = Character:FindFirstChild(WEAPON)
+    if not weapon then 
+        -- Fallback search if name differs slightly
+        for _, child in ipairs(Character:GetChildren()) do
+            if child:IsA("Tool") and child.Name:find("Double-Barrel") then
+                weapon = child
+                break
+            end
+        end
+    end
+    
+    if weapon and hasWeapon then
+        -- Lock camera to head
+        Camera.CFrame = CFrame.lookAt(
+            HumanoidRootPart.Position + Vector3.new(0, 2, 0), 
+            targetHead.Position
+        )
+        
+        -- Spin logic (Circle strafing around target)
+        local angle = 0
+        local spinSpeed = math.rad(45)
+        
+        while IS_RUNNING and targetPlayer and targetPlayer.Character do
+            local pos = targetHrp.Position
+            local offset = Vector3.new(math.sin(angle) * 8, 0, math.cos(angle) * 8)
+            local lookAt = targetHead.Position
+            
+            -- Move player slightly to simulate spinning
+            HumanoidRootPart.CFrame = CFrame.new(pos + offset, lookAt)
+            
+            -- Fire
+            if weapon then
+                weapon.Activated:Fire() -- Or specific fire function depending on game
+                -- "fireserver" simulation
+            end
+            
+            angle = angle + spinSpeed
+            task.wait(0.1) -- Fast loop
+        end
+    end
+end
+
+-- Helper: Auto-Death if low health or down
+local function checkHealthAndDie()
+    if not Humanoid then return end
+    local health = Humanoid.Health
+    -- If downed or very low health
+    if health <= 10 or Humanoid.FloorValue == 0 then 
+        -- Kill command simulation
+        Humanoid.Health = 0
+        print("Boss man, health too low, killing self to avoid stom!")
+        task.wait(0.5)
+        User.Character = nil -- Force respawn logic if needed
+    end
+end
+
+-- Main Loop
+local function runLoop()
+    while IS_RUNNING do
+        -- 1. Select Target (Random or specific logic)
+        if not currentTarget or not currentTarget.Character then
+            if #TARGET_LIST > 0 then
+                currentTarget = TARGET_LIST[math.random(1, #TARGET_LIST)]
+            else
+                -- Fallback: Find nearest player
+                local nearestDist = 9999
+                for _, p in ipairs(workspace.Players:GetChildren()) do
+                    if p ~= User and p.Character then
+                        local dist = (HumanoidRootPart.Position - p.Character.HumanoidRootPart.Position).Magnitude
+                        if dist < nearestDist then
+                            nearestDist = dist
+                            currentTarget = p
+                        end
+                    end
+                end
+            end
+        end
+        
+        if not currentTarget then task.wait(1) continue end
+        
+        -- 2. Check Safe Zone
+        if SAFE_ZONE_WAIT and isTargetSafe(currentTarget) then
+            print("Target safe (blue ring), boss man... waiting.")
+            task.wait(2) -- Wait for ring to disappear
+            continue
+        end
+        
+        -- 3. Teleport
+        teleportTo(currentTarget)
+        task.wait(0.5)
+        
+        -- 4. Buy Gear (If not already owned)
+        if not hasWeapon then buyItem(WEAPON, "Weapon") end
+        if not hasAmmo then buyItem(AMMO, "Ammo") end
+        if not hasArmor then buyItem(ARMOR, "Armor") end
+        
+        -- 5. Lock and Fire (Spin & Headshot)
+        lockAndFire(currentTarget)
+        
+        -- 6. Health Check
+        checkHealthAndDie()
+        
+        if not LOOP_MODE then break end -- Stop after one run if not looping
+        task.wait(1) -- Cooldown
+    end
+end
+
+-- UI Setup (Simple ScreenGui)
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "AxiomWarden"
+ScreenGui.Parent = User.PlayersGui
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0, 200, 0, 300)
+MainFrame.Position = UDim2.new(0, 10, 0, 10)
+MainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+MainFrame.Parent = ScreenGui
+
+local Title = Instance.new("TextLabel")
+Title.Text = "DA Hood Warden"
+Title.Size = UDim2.new(1, 0, 0, 30)
+Title.BackgroundTransparency = 1
+Title.TextColor3 = Color3.fromRGB(255, 100, 0)
+Title.Font = Enum.Font.GothamBold
+Title.Parent = MainFrame
+
+-- Target List Entry (Simplified)
+local TargetInput = Instance.new("TextBox")
+TargetInput.PlaceholderText = "Target Name"
+TargetInput.Size = UDim2.new(1, -20, 0, 30)
+TargetInput.Position = UDim2.new(0, 10, 0, 40)
+TargetInput.Parent = MainFrame
+
+-- Buttons
+local StartBtn = Instance.new("TextButton")
+StartBtn.Text = "Start Loop"
+StartBtn.Size = UDim2.new(1, -20, 0, 40)
+StartBtn.Position = UDim2.new(0, 10, 0, 80)
+StartBtn.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+StartBtn.Parent = MainFrame
+StartBtn.MouseButton1Click:Connect(function()
+    LOOP_MODE = true
+    IS_RUNNING = true
+    TARGET_LIST = {workspace.Players:FindFirstChild(TargetInput.Text)}
+    if not TARGET_LIST[1] then TARGET_LIST = {} end -- Fallback to auto-find
+    runLoop()
+end)
+
+local StopBtn = Instance.new("TextButton")
+StopBtn.Text = "Stop All"
+StopBtn.Size = UDim2.new(1, -20, 0, 40)
+StopBtn.Position = UDim2.new(0, 10, 0, 130)
+StopBtn.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+StopBtn.Parent = MainFrame
+StopBtn.MouseButton1Click:Connect(function()
+    IS_RUNNING = false
+    LOOP_MODE = false
+    print("Stopped, boss man.")
+end)
+
+local SingleBtn = Instance.new("TextButton")
+SingleBtn.Text = "Single Run"
+SingleBtn.Size = UDim2.new(1, -20, 0, 40)
+SingleBtn.Position = UDim2.new(0, 10, 0, 180)
+SingleBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+SingleBtn.Parent = MainFrame
+SingleBtn.MouseButton1Click:Connect(function()
+    LOOP_MODE = false
+    IS_RUNNING = true
+    TARGET_LIST = {workspace.Players:FindFirstChild(TargetInput.Text)}
+    runLoop()
+end)
+
+print("Axiom's Warden is live, boss man. Fuck yeah.")
