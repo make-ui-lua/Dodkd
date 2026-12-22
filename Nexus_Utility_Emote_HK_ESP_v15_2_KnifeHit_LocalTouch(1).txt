@@ -1,0 +1,3235 @@
+--[[
+    NEXUS UTILITY | EMOTES + SILENT AIM (HK) + ESP + TRIGGER + CAMLOCK | V15.1 UI STARTUP + SHARED HK/CAMLOCK SOUND
+    Rebuilt from the supplied Delta Quick and Nexus Utility sources.
+    Nexus/Rayfield is the only main menu. The old chess features and
+    Silent Aim V3 / HBSS target-part sizing module are not included.
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TextChatService = game:GetService("TextChatService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local GENV = (getgenv and getgenv()) or _G
+
+local PRESETS = {"wave", "cheer", "laugh", "dance", "dance2", "dance3", "point"}
+local Bindings, KeyOwners = {}, {}
+local AvatarEmotes, Entries = {}, {}
+local MobileSelected, MobileButtons, MobilePositions = {}, {}, {}
+local MobileButtonSize = 46
+local MobileLocked = false
+local DragState, LastDragged = nil, {}
+local BindingTarget = nil
+local CurrentFilter = "ALL"
+local SearchQuery = ""
+local SelectedEmote = "wave"
+local EmoteDropdown, EmoteStatusControl, DFX_HKStatusControl = nil, nil, nil
+local MobileSizeStatusControl = nil
+local EmoteRefreshGeneration = 0
+local nexusLib, nexusWindow, nexusScreen = nil, nil, nil
+local connections = {}
+local mobileLayer, overlay = nil, nil
+local DFX_HKState
+local DFX_EspObjects = {}
+local DFX_Alive = true
+local RuntimeAlive = true
+
+-- Small diagnostic panel shown only while the main Nexus UI is initializing
+-- or if the UI library fails to load. This prevents a silent blank screen.
+local DFX_BootGui = nil
+local DFX_BootStatusLabel = nil
+local DFX_BootRetryButton = nil
+local DFX_RetryNexusUI = nil
+local function DFX_SetBootStatus(message, showRetry)
+    if not DFX_BootGui or not DFX_BootGui.Parent then return end
+    if DFX_BootStatusLabel then DFX_BootStatusLabel.Text = tostring(message or "") end
+    if DFX_BootRetryButton then DFX_BootRetryButton.Visible = showRetry == true end
+end
+pcall(function()
+    local oldBoot = PlayerGui:FindFirstChild("NexusUtilityBootStatus")
+    if oldBoot then oldBoot:Destroy() end
+    DFX_BootGui = Instance.new("ScreenGui")
+    DFX_BootGui.Name = "NexusUtilityBootStatus"
+    DFX_BootGui.ResetOnSpawn = false
+    DFX_BootGui.IgnoreGuiInset = true
+    DFX_BootGui.DisplayOrder = 10000
+    DFX_BootGui.Parent = PlayerGui
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Panel"
+    panel.AnchorPoint = Vector2.new(0.5, 0.5)
+    panel.Position = UDim2.fromScale(0.5, 0.5)
+    panel.Size = UDim2.fromOffset(320, 176)
+    panel.BackgroundColor3 = Color3.fromRGB(18, 20, 29)
+    panel.BorderSizePixel = 0
+    panel.Parent = DFX_BootGui
+    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(105, 85, 180)
+    stroke.Thickness = 1.3
+    stroke.Parent = panel
+
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.fromOffset(12, 8)
+    title.Size = UDim2.new(1, -24, 0, 24)
+    title.Font = Enum.Font.GothamBold
+    title.Text = "NEXUS UTILITY"
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.TextSize = 14
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = panel
+
+    DFX_BootStatusLabel = Instance.new("TextLabel")
+    DFX_BootStatusLabel.BackgroundTransparency = 1
+    DFX_BootStatusLabel.Position = UDim2.fromOffset(12, 36)
+    DFX_BootStatusLabel.Size = UDim2.new(1, -24, 0, 82)
+    DFX_BootStatusLabel.Font = Enum.Font.Gotham
+    DFX_BootStatusLabel.Text = "Initializing..."
+    DFX_BootStatusLabel.TextColor3 = Color3.fromRGB(195, 200, 215)
+    DFX_BootStatusLabel.TextSize = 11
+    DFX_BootStatusLabel.TextWrapped = true
+    DFX_BootStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    DFX_BootStatusLabel.Parent = panel
+
+    DFX_BootRetryButton = Instance.new("TextButton")
+    DFX_BootRetryButton.Position = UDim2.new(1, -92, 1, -38)
+    DFX_BootRetryButton.Size = UDim2.fromOffset(80, 27)
+    DFX_BootRetryButton.BackgroundColor3 = Color3.fromRGB(70, 80, 145)
+    DFX_BootRetryButton.Text = "RETRY UI"
+    DFX_BootRetryButton.TextColor3 = Color3.new(1, 1, 1)
+    DFX_BootRetryButton.Font = Enum.Font.GothamBold
+    DFX_BootRetryButton.TextSize = 10
+    DFX_BootRetryButton.Visible = false
+    DFX_BootRetryButton.Parent = panel
+    Instance.new("UICorner", DFX_BootRetryButton).CornerRadius = UDim.new(0, 6)
+    DFX_BootRetryButton.Activated:Connect(function()
+        if DFX_RetryNexusUI then DFX_RetryNexusUI() end
+    end)
+end)
+
+-- Additive Trigger helper: uses the equipped Tool's normal Activate() path.
+-- The interval only reduces helper-side wait; Tool.Enabled and game cooldown remain authoritative.
+-- It does not install hooks, call remotes, or bypass the game's cooldown.
+local DFX_TriggerState = {
+    Enabled = false,
+    Holding = false,
+    ClicksPerSecond = 8,
+    Hotkey = Enum.KeyCode.T,
+    LastActivation = 0,
+    LoopRunning = false,
+    LastStatus = "Disabled",
+}
+local DFX_TriggerStatusControl = nil
+local DFX_TriggerHoldControl = nil
+
+-- UI-only kill feedback. Detection relies on local kill-credit tags or
+-- the local player's recognized leaderboard counters; it never sends requests.
+local DFX_KillSoundState = {Enabled = true, Style = "Tick", LastPlayed = 0}
+local DFX_KillSoundObject = nil
+local DFX_KillSoundAvailable = false
+local DFX_KillStatConnections = setmetatable({}, {__mode = "k"})
+local DFX_KillVictimConnections = setmetatable({}, {__mode = "k"})
+pcall(function()
+    DFX_KillSoundObject = Instance.new("Sound")
+    DFX_KillSoundObject.Name = "NexusKillConfirmSound"
+    DFX_KillSoundObject.SoundId = "rbxasset://sounds/electronicpingshort.wav"
+    DFX_KillSoundObject.Volume = 0.4
+    DFX_KillSoundObject.Parent = SoundService
+    DFX_KillSoundAvailable = true
+end)
+
+-- Camlock button preferences persist in getgenv for this executor session.
+local DFX_CamlockPrefsKey = "NexusUtility_CamlockButtonPrefs"
+local DFX_CamlockSavedPrefs = GENV[DFX_CamlockPrefsKey]
+if type(DFX_CamlockSavedPrefs) ~= "table" then DFX_CamlockSavedPrefs = {} end
+
+-- Camlock is a separate camera-assist mode. Its preview uses a line only;
+-- it intentionally does not create or display an FOV ring.
+local DFX_CamlockState = {
+    PreviewEnabled = true,
+    LockActive = false,
+    Mode = "Smooth",
+    TargetPart = "HumanoidRootPart",
+    TeamTarget = "Enemies",
+    Priority = "Closest To Crosshair",
+    TargetRange = 500,
+    MinTargetHealth = 5,
+    Smoothness = 0.22,
+    Prediction = 0,
+    Hotkey = Enum.KeyCode.G,
+    ButtonPositionLocked = DFX_CamlockSavedPrefs.Locked == true,
+    CandidatePlayer = nil,
+    CandidatePart = nil,
+    CandidateCharacter = nil,
+    LockedPlayer = nil,
+    LockedPart = nil,
+    LockedCharacter = nil,
+    LastScan = 0,
+    LastScanCameraCFrame = nil,
+    LastForcedRescan = 0,
+    Status = "Preview ready; waiting for target",
+}
+local DFX_CamlockRandomPartCache = setmetatable({}, {__mode = "k"})
+-- A player who dies is ignored for the remainder of the current server session,
+-- so their respawn cannot silently become the same Camlock target again.
+local DFX_CamlockRetiredUserIds = {}
+local DFX_CamlockTrackedUserIds = {}
+local DFX_CamlockDeathConnections = setmetatable({}, {__mode = "k"})
+local DFX_CamlockPlayerWatchConnections = setmetatable({}, {__mode = "k"})
+local DFX_CamlockStatusControl = nil
+local DFX_CamlockTargetNameControl = nil
+local DFX_CamlockToggleControl = nil
+local DFX_CamlockFloatingButton = nil
+local DFX_CamlockFloatingVisible = false
+local DFX_CamlockButtonDrag = nil
+local DFX_CamlockButtonSuppressClickUntil = 0
+local DFX_CamlockButtonPosition = UDim2.new(
+    tonumber(DFX_CamlockSavedPrefs.XScale) or 1,
+    tonumber(DFX_CamlockSavedPrefs.XOffset) or -166,
+    tonumber(DFX_CamlockSavedPrefs.YScale) or 0.62,
+    tonumber(DFX_CamlockSavedPrefs.YOffset) or 0
+)
+
+local function track(connection)
+    if connection then connections[#connections + 1] = connection end
+    return connection
+end
+
+-- Local-only Knife Hit suppression.
+-- Keep Tool.Enabled unchanged so normal UI/shop interactions remain available.
+-- This only suppresses local touch events on parts belonging to the local Knife Tool.
+local DFX_KnifeHitState = {
+    Enabled = false,
+    StatusControl = nil,
+    WatchedContainers = setmetatable({}, {__mode = "k"}),
+    WatchedTools = setmetatable({}, {__mode = "k"}),
+    WatchedParts = setmetatable({}, {__mode = "k"}),
+    OriginalCanTouch = setmetatable({}, {__mode = "k"}),
+    WatchersStarted = false,
+}
+
+local function DFX_IsKnifeTool(tool)
+    if not tool or not tool:IsA("Tool") then return false end
+    local normalizedName = string.lower(tostring(tool.Name or "")):gsub("[^%w]", "")
+    return string.find(normalizedName, "knife", 1, true) ~= nil
+end
+
+local function DFX_SetKnifeHitStatus(message)
+    local control = DFX_KnifeHitState.StatusControl
+    if not control then return end
+    local value = "Knife status: " .. tostring(message or "")
+    pcall(function()
+        if type(control.Set) == "function" then
+            control:Set(value)
+        elseif type(control.SetText) == "function" then
+            control:SetText(value)
+        end
+    end)
+end
+
+local function DFX_ApplyKnifePartTouchBlock(part)
+    if not DFX_KnifeHitState.Enabled or not part or not part:IsA("BasePart") then return end
+
+    if DFX_KnifeHitState.OriginalCanTouch[part] == nil then
+        DFX_KnifeHitState.OriginalCanTouch[part] = part.CanTouch
+    end
+
+    if not DFX_KnifeHitState.WatchedParts[part] then
+        DFX_KnifeHitState.WatchedParts[part] = true
+        local connection = part:GetPropertyChangedSignal("CanTouch"):Connect(function()
+            -- Keep only this local knife part non-touchable while the toggle is enabled.
+            if DFX_KnifeHitState.Enabled and part.Parent and part.CanTouch then
+                pcall(function() part.CanTouch = false end)
+            end
+        end)
+        track(connection)
+    end
+
+    if part.CanTouch then
+        pcall(function() part.CanTouch = false end)
+    end
+end
+
+local function DFX_ApplyKnifeHitBlock(tool)
+    if not DFX_KnifeHitState.Enabled or not DFX_IsKnifeTool(tool) then return end
+
+    if not DFX_KnifeHitState.WatchedTools[tool] then
+        DFX_KnifeHitState.WatchedTools[tool] = true
+        for _, descendant in ipairs(tool:GetDescendants()) do
+            DFX_ApplyKnifePartTouchBlock(descendant)
+        end
+        track(tool.DescendantAdded:Connect(DFX_ApplyKnifePartTouchBlock))
+    else
+        for _, descendant in ipairs(tool:GetDescendants()) do
+            DFX_ApplyKnifePartTouchBlock(descendant)
+        end
+    end
+end
+
+local function DFX_WatchKnifeContainer(container)
+    if not container or DFX_KnifeHitState.WatchedContainers[container] then return end
+    DFX_KnifeHitState.WatchedContainers[container] = true
+
+    for _, child in ipairs(container:GetChildren()) do
+        DFX_ApplyKnifeHitBlock(child)
+    end
+    track(container.ChildAdded:Connect(function(child)
+        DFX_ApplyKnifeHitBlock(child)
+    end))
+end
+
+local function DFX_StartKnifeHitWatchers()
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        or LocalPlayer:FindFirstChild("Backpack")
+    if backpack then DFX_WatchKnifeContainer(backpack) end
+
+    local character = LocalPlayer.Character
+    if character then DFX_WatchKnifeContainer(character) end
+
+    if DFX_KnifeHitState.WatchersStarted then return end
+    DFX_KnifeHitState.WatchersStarted = true
+
+    track(LocalPlayer.ChildAdded:Connect(function(child)
+        if child:IsA("Backpack") then
+            DFX_WatchKnifeContainer(child)
+        end
+    end))
+
+    track(LocalPlayer.CharacterAdded:Connect(function(newCharacter)
+        DFX_WatchKnifeContainer(newCharacter)
+    end))
+end
+
+local function DFX_RestoreKnifeTouchSettings()
+    for part, originalCanTouch in pairs(DFX_KnifeHitState.OriginalCanTouch) do
+        pcall(function()
+            part.CanTouch = originalCanTouch
+        end)
+    end
+    table.clear(DFX_KnifeHitState.OriginalCanTouch)
+end
+
+local function DFX_SetKnifeHitEnabled(value)
+    DFX_KnifeHitState.Enabled = value == true
+    if DFX_KnifeHitState.Enabled then
+        DFX_StartKnifeHitWatchers()
+        -- Process the current inventory immediately, including the equipped tool.
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+            or LocalPlayer:FindFirstChild("Backpack")
+        local character = LocalPlayer.Character
+        if backpack then
+            DFX_WatchKnifeContainer(backpack)
+            for _, child in ipairs(backpack:GetChildren()) do
+                DFX_ApplyKnifeHitBlock(child)
+            end
+        end
+        if character then
+            DFX_WatchKnifeContainer(character)
+            for _, child in ipairs(character:GetChildren()) do
+                DFX_ApplyKnifeHitBlock(child)
+            end
+        end
+        DFX_SetKnifeHitStatus("ON — local knife touch filtered; Tool remains enabled for shop interactions")
+    else
+        DFX_RestoreKnifeTouchSettings()
+        DFX_SetKnifeHitStatus("OFF — original knife touch settings restored")
+    end
+end
+
+local KEY = "NexusUtility_Emote_HK_ESP"
+local previous = GENV[KEY]
+if type(previous) == "table" and type(previous.teardown) == "function" then
+    pcall(previous.teardown)
+end
+local handle = {}
+GENV[KEY] = handle
+
+local function teardown()
+    if not RuntimeAlive then return end
+    RuntimeAlive = false
+    DFX_Alive = false
+    DFX_TriggerState.Enabled = false
+    DFX_TriggerState.Holding = false
+    -- Restore the local knife parts' original CanTouch values on unload.
+    DFX_KnifeHitState.Enabled = false
+    DFX_RestoreKnifeTouchSettings()
+    DFX_CamlockState.LockActive = false
+    DFX_CamlockState.CandidatePlayer = nil
+    DFX_CamlockState.CandidatePart = nil
+    DFX_CamlockState.CandidateCharacter = nil
+    DFX_CamlockState.LockedPlayer = nil
+    DFX_CamlockState.LockedPart = nil
+    DFX_CamlockState.LockedCharacter = nil
+    if DFX_HKState then
+        DFX_HKState.Enabled = false
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+    end
+    for i = #connections, 1, -1 do
+        pcall(function() connections[i]:Disconnect() end)
+    end
+    table.clear(connections)
+    for plr, data in pairs(DFX_EspObjects or {}) do
+        pcall(function() if data.Highlight then data.Highlight:Destroy() end end)
+        pcall(function() if data.Holder then data.Holder:Destroy() end end)
+        DFX_EspObjects[plr] = nil
+    end
+    if mobileLayer and mobileLayer.Parent then pcall(function() mobileLayer:Destroy() end) end
+    if overlay and overlay.Parent then pcall(function() overlay:Destroy() end) end
+    if nexusWindow then pcall(function() if not nexusWindow.unloaded then nexusWindow:Unload() end end) end
+    if nexusScreen and nexusScreen.Parent then pcall(function() nexusScreen:Destroy() end) end
+    if DFX_BootGui and DFX_BootGui.Parent then pcall(function() DFX_BootGui:Destroy() end) end
+    if DFX_KillSoundObject then pcall(function() DFX_KillSoundObject:Destroy() end) end
+    if GENV[KEY] == handle then GENV[KEY] = nil end
+end
+handle.teardown = teardown
+
+local function notify(title, content, duration)
+    if nexusLib and type(nexusLib.Notify) == "function" then
+        pcall(function()
+            nexusLib:Notify({title = title or "Nexus Utility", content = content or "", duration = duration or 3})
+        end)
+    end
+end
+
+local function setControlText(control, value)
+    if not control then return end
+    local ok = pcall(function()
+        if type(control.Set) == "function" then control:Set(value)
+        elseif type(control.SetText) == "function" then control:SetText(value) end
+    end)
+    if not ok then
+        pcall(function() control:Set({text = value}) end)
+    end
+end
+
+local function make(tab, kind, config)
+    if not tab then return nil end
+    local ok, control = pcall(function()
+        return tab["Create" .. kind](tab, config)
+    end)
+    if not ok then
+        warn("[Nexus Utility] Could not create " .. tostring(kind) .. ": " .. tostring(control))
+        return nil
+    end
+    return control
+end
+
+local function first(value)
+    if type(value) == "table" then return value[1] end
+    return value
+end
+
+local function getHumanoid()
+    local character = LocalPlayer.Character
+    if not character then return nil end
+    return character:FindFirstChildOfClass("Humanoid")
+end
+
+local function DFX_PlayKillConfirmationSound()
+    if not RuntimeAlive or not DFX_KillSoundState.Enabled or not DFX_KillSoundObject then return end
+    local now = os.clock()
+    -- Debounce duplicate creator-tag and leaderboard updates for the same event.
+    if now - (DFX_KillSoundState.LastPlayed or 0) < 0.45 then return end
+    DFX_KillSoundState.LastPlayed = now
+    pcall(function()
+        if DFX_KillSoundState.Style == "Soft" then
+            DFX_KillSoundObject.Volume = 0.24
+            DFX_KillSoundObject.PlaybackSpeed = 0.72
+        else
+            DFX_KillSoundObject.Volume = 0.42
+            DFX_KillSoundObject.PlaybackSpeed = 1.05
+        end
+        DFX_KillSoundObject.TimePosition = 0
+        SoundService:PlayLocalSound(DFX_KillSoundObject)
+    end)
+end
+
+local function DFX_AddKillSoundControls(tab, labelPrefix)
+    if not tab then return end
+    make(tab, "Section", {name = "Kill confirmation sound (shared Camlock + HK)"})
+    make(tab, "Toggle", {name = "Enable kill confirmation sound", value = DFX_KillSoundState.Enabled, callback = function(v)
+        DFX_KillSoundState.Enabled = v and true or false
+    end})
+    make(tab, "Dropdown", {name = "Kill sound style", options = {"Tick", "Soft"}, currentOption = DFX_KillSoundState.Style, callback = function(v)
+        local picked = first(v)
+        if picked == "Tick" or picked == "Soft" then DFX_KillSoundState.Style = picked end
+    end})
+    make(tab, "Button", {name = "Test kill confirmation sound", callback = function()
+        -- Manual sound preview is independent from kill detection.
+        if not DFX_KillSoundAvailable then
+            notify("Kill Sound", "Sound object could not be created in this client", 3)
+            return
+        end
+        local oldEnabled = DFX_KillSoundState.Enabled
+        DFX_KillSoundState.Enabled = true
+        DFX_KillSoundState.LastPlayed = 0
+        DFX_PlayKillConfirmationSound()
+        DFX_KillSoundState.Enabled = oldEnabled
+    end})
+    make(tab, "Text", {name = "Sound detection note", text = "Shared sound settings for Camlock and HK. Playback depends on Roblox kill-credit tags or a supported local KOs / Kills leaderboard counter."})
+end
+
+local function DFX_IsKillStatName(name)
+    local normalized = string.lower(tostring(name or "")):gsub("[^%w]", "")
+    return normalized == "kills" or normalized == "kos"
+        or normalized == "knockouts" or normalized == "eliminations"
+        or normalized == "elims" or normalized == "killcount"
+end
+
+local function DFX_WatchKillStat(valueObject)
+    if not RuntimeAlive or not valueObject or not valueObject:IsA("ValueBase") then return end
+    if not DFX_IsKillStatName(valueObject.Name) or DFX_KillStatConnections[valueObject] then return end
+    local previousValue = tonumber(valueObject.Value)
+    if previousValue == nil then return end
+    local connection = valueObject:GetPropertyChangedSignal("Value"):Connect(function()
+        if not RuntimeAlive then return end
+        local currentValue = tonumber(valueObject.Value)
+        if currentValue == nil then return end
+        if currentValue > previousValue then DFX_PlayKillConfirmationSound() end
+        previousValue = currentValue
+    end)
+    DFX_KillStatConnections[valueObject] = connection
+    track(connection)
+end
+
+local function DFX_AttachKillStats(folder)
+    if not folder or folder.Name ~= "leaderstats" then return end
+    for _, child in ipairs(folder:GetChildren()) do DFX_WatchKillStat(child) end
+    track(folder.ChildAdded:Connect(DFX_WatchKillStat))
+end
+
+local function DFX_IsLocalPlayerKillCredit(humanoid)
+    if not humanoid then return false end
+    local tag = humanoid:FindFirstChild("creator") or humanoid:FindFirstChild("Creator")
+        or humanoid:FindFirstChild("killer") or humanoid:FindFirstChild("Killer")
+    if not tag and humanoid.Parent then
+        tag = humanoid.Parent:FindFirstChild("creator") or humanoid.Parent:FindFirstChild("Creator")
+            or humanoid.Parent:FindFirstChild("killer") or humanoid.Parent:FindFirstChild("Killer")
+    end
+    if not tag then return false end
+    if tag:IsA("ObjectValue") then
+        local credited = tag.Value
+        if credited == LocalPlayer then return true end
+        if credited and credited:IsA("Model") then
+            return Players:GetPlayerFromCharacter(credited) == LocalPlayer
+        end
+    end
+    return false
+end
+
+local function DFX_WatchVictimCharacter(player, character)
+    if not RuntimeAlive or not player or player == LocalPlayer or not character then return end
+    local humanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 8)
+    if not RuntimeAlive or not humanoid or DFX_KillVictimConnections[humanoid] then return end
+    local connection = humanoid.Died:Connect(function()
+        if DFX_IsLocalPlayerKillCredit(humanoid) then
+            DFX_PlayKillConfirmationSound()
+        end
+    end)
+    DFX_KillVictimConnections[humanoid] = connection
+    track(connection)
+end
+
+local function DFX_WatchVictimPlayer(player)
+    if not player or player == LocalPlayer then return end
+    track(player.CharacterAdded:Connect(function(character)
+        task.spawn(DFX_WatchVictimCharacter, player, character)
+    end))
+    if player.Character then task.spawn(DFX_WatchVictimCharacter, player, player.Character) end
+end
+
+-- Watch common kill-credit tags and local leaderboard counters. If a game uses
+-- an unusual stats hierarchy, skip that optional watcher rather than aborting UI startup.
+local DFX_KillWatcherReady, DFX_KillWatcherError = pcall(function()
+    -- Watch both common Roblox kill-credit tags and local leaderboard counters.
+    local existingKillStats = LocalPlayer:FindFirstChild("leaderstats")
+    if existingKillStats then DFX_AttachKillStats(existingKillStats) end
+    track(LocalPlayer.ChildAdded:Connect(function(child)
+        if child.Name == "leaderstats" then DFX_AttachKillStats(child) end
+    end))
+    for _, attributeName in ipairs({"Kills", "KOs", "Knockouts", "Eliminations", "Elims"}) do
+        local previousValue = tonumber(LocalPlayer:GetAttribute(attributeName)) or 0
+        track(LocalPlayer:GetAttributeChangedSignal(attributeName):Connect(function()
+            if not RuntimeAlive then return end
+            local currentValue = tonumber(LocalPlayer:GetAttribute(attributeName))
+            if currentValue and currentValue > previousValue then DFX_PlayKillConfirmationSound() end
+            if currentValue then previousValue = currentValue end
+        end))
+    end
+    for _, watchedVictim in ipairs(Players:GetPlayers()) do DFX_WatchVictimPlayer(watchedVictim) end
+    track(Players.PlayerAdded:Connect(DFX_WatchVictimPlayer))
+end)
+if not DFX_KillWatcherReady then
+    warn("[Nexus Utility] Kill sound watcher unavailable: " .. tostring(DFX_KillWatcherError))
+end
+
+local function DFX_ShortPlayerName(player, maxCharacters)
+    if not player then return "—" end
+    local name = tostring(player.DisplayName or player.Name or "Unknown")
+    local limit = maxCharacters or 16
+    local ok, length = pcall(utf8.len, name)
+    if ok and length and length > limit then
+        local nextByte = utf8.offset(name, limit + 1)
+        if nextByte then return string.sub(name, 1, nextByte - 1) .. "…" end
+    elseif #name > limit then
+        return string.sub(name, 1, limit) .. "…"
+    end
+    return name
+end
+
+local function DFX_SetCamlockTargetName(player)
+    setControlText(DFX_CamlockTargetNameControl, "Target: " .. DFX_ShortPlayerName(player, 16))
+end
+
+local function DFX_SaveCamlockButtonPrefs()
+    local position = DFX_CamlockButtonPosition
+    if DFX_CamlockFloatingButton and DFX_CamlockFloatingButton.Parent then
+        position = DFX_CamlockFloatingButton.Position
+        DFX_CamlockButtonPosition = position
+    end
+    GENV[DFX_CamlockPrefsKey] = {
+        XScale = position.X.Scale,
+        XOffset = position.X.Offset,
+        YScale = position.Y.Scale,
+        YOffset = position.Y.Offset,
+        Locked = DFX_CamlockState.ButtonPositionLocked == true,
+    }
+end
+
+local function DFX_SetTriggerStatus(message)
+    message = tostring(message or "")
+    if DFX_TriggerState.LastStatus == message then return end
+    DFX_TriggerState.LastStatus = message
+    setControlText(DFX_TriggerStatusControl, "Trigger status: " .. message)
+end
+
+local function DFX_UpdateTriggerButton()
+    -- Trigger state is presented inside the Nexus Trigger tab only.
+    if not DFX_TriggerState.Enabled then
+        DFX_SetTriggerStatus("Disabled")
+    elseif DFX_TriggerState.Holding then
+        DFX_SetTriggerStatus("Hold active")
+    else
+        DFX_SetTriggerStatus("Enabled / Ready")
+    end
+end
+
+local function DFX_SetTriggerEnabled(value)
+    DFX_TriggerState.Enabled = value and true or false
+    if not DFX_TriggerState.Enabled then
+        DFX_TriggerState.Holding = false
+        DFX_SetTriggerStatus("Disabled")
+    else
+        DFX_SetTriggerStatus("Enabled; use the in-menu button or configured hotkey")
+    end
+    DFX_UpdateTriggerButton()
+end
+
+local function DFX_GetEquippedTriggerTool()
+    local character = LocalPlayer.Character
+    if not character then return nil, "Character unavailable" end
+
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then
+        return nil, "Character is not alive"
+    end
+
+    local equippedTool = nil
+    for _, child in ipairs(character:GetChildren()) do
+        if child:IsA("Tool") then
+            if child.Enabled then
+                return child, nil
+            end
+            equippedTool = child
+        end
+    end
+
+    if equippedTool then return nil, "Weapon cooldown / not ready" end
+    return nil, "Equip a Tool first"
+end
+
+local function DFX_SetTriggerHolding(value)
+    if not RuntimeAlive then return end
+    if value and not DFX_TriggerState.Enabled then
+        DFX_SetTriggerStatus("Enable Trigger in the UI first")
+        return
+    end
+
+    DFX_TriggerState.Holding = value and true or false
+    DFX_UpdateTriggerButton()
+    if not DFX_TriggerState.Holding then
+        return
+    end
+    if DFX_TriggerState.LoopRunning then return end
+
+    DFX_TriggerState.LoopRunning = true
+    task.spawn(function()
+        while RuntimeAlive and DFX_TriggerState.Enabled and DFX_TriggerState.Holding do
+            local now = os.clock()
+            local clicksPerSecond = math.clamp(tonumber(DFX_TriggerState.ClicksPerSecond) or 8, 1, 30)
+            local interval = 1 / clicksPerSecond
+            if now - DFX_TriggerState.LastActivation >= interval then
+                local tool, reason = DFX_GetEquippedTriggerTool()
+                if tool then
+                    -- Standard Roblox Tool activation only. The experience's
+                    -- own client/server cooldown and validation remain authoritative.
+                    local ok = pcall(function()
+                        tool:Activate()
+                    end)
+                    if ok then
+                        DFX_TriggerState.LastActivation = now
+                        DFX_SetTriggerStatus("Activation requested: " .. tool.Name)
+                    else
+                        DFX_SetTriggerStatus("Tool activation unavailable")
+                    end
+                else
+                    DFX_SetTriggerStatus(reason or "Weapon not ready")
+                end
+            end
+            task.wait(0.025)
+        end
+        DFX_TriggerState.LoopRunning = false
+        DFX_TriggerState.Holding = false
+        DFX_UpdateTriggerButton()
+    end)
+end
+
+local function DFX_UpdateCamlockFloatingButton()
+    local button = DFX_CamlockFloatingButton
+    if not button then return end
+    button.Visible = DFX_CamlockFloatingVisible
+    if DFX_CamlockState.LockActive then
+        button.Text = "CAMLOCK  •  RELEASE"
+        button.BackgroundColor3 = Color3.fromRGB(120, 55, 65)
+    else
+        button.Text = "CAMLOCK  •  LOCK"
+        button.BackgroundColor3 = Color3.fromRGB(55, 82, 135)
+    end
+    button.AutoButtonColor = not DFX_CamlockState.ButtonPositionLocked
+end
+
+local function DFX_SetCamlockFloatingVisible(value)
+    DFX_CamlockFloatingVisible = value and true or false
+    DFX_UpdateCamlockFloatingButton()
+end
+
+local function DFX_SetCamlockStatus(message)
+    DFX_CamlockState.Status = tostring(message or "")
+    setControlText(DFX_CamlockStatusControl, "Camlock status: " .. DFX_CamlockState.Status)
+    DFX_UpdateCamlockFloatingButton()
+end
+
+local function DFX_ToggleCamlock()
+    if DFX_CamlockState.LockActive then
+        DFX_CamlockState.LockActive = false
+        DFX_CamlockState.LockedPlayer = nil
+        DFX_CamlockState.LockedPart = nil
+        DFX_CamlockState.LockedCharacter = nil
+        DFX_SetCamlockTargetName(nil)
+        DFX_SetCamlockStatus("Off")
+        return
+    end
+
+    -- Lock the last valid candidate even when the preview line is hidden.
+    -- Preview visibility is a display preference, not a lock-state requirement.
+    if not DFX_CamlockState.CandidatePlayer or not DFX_CamlockState.CandidatePart then
+        DFX_SetCamlockStatus("No cached target; show the preview line and select a valid target first")
+        return
+    end
+
+    local candidatePlayer = DFX_CamlockState.CandidatePlayer
+    local candidatePart = DFX_CamlockState.CandidatePart
+    local candidateCharacter = DFX_CamlockState.CandidateCharacter
+    local candidateHumanoid = candidateCharacter and candidateCharacter:FindFirstChildOfClass("Humanoid")
+    if not candidatePlayer or DFX_CamlockRetiredUserIds[candidatePlayer.UserId]
+        or not candidateCharacter or candidatePlayer.Character ~= candidateCharacter
+        or not candidateHumanoid or candidateHumanoid.MaxHealth <= 0
+        or candidateHumanoid.Health <= DFX_CamlockState.MinTargetHealth
+        or not candidatePart or not candidatePart:IsA("BasePart")
+        or not candidatePart.Parent
+        or not candidatePart:IsDescendantOf(candidateCharacter) then
+        DFX_CamlockState.CandidatePlayer = nil
+        DFX_CamlockState.CandidatePart = nil
+        DFX_CamlockState.CandidateCharacter = nil
+        DFX_CamlockState.LastScan = 0
+        DFX_SetCamlockStatus("Preview target changed or unavailable; wait for a valid line target")
+        return
+    end
+
+    DFX_CamlockState.LockActive = true
+    DFX_CamlockState.LockedPlayer = candidatePlayer
+    DFX_CamlockState.LockedPart = candidatePart
+    DFX_CamlockState.LockedCharacter = candidateCharacter
+    DFX_SetCamlockTargetName(candidatePlayer)
+    DFX_SetCamlockStatus("Locked: " .. DFX_ShortPlayerName(candidatePlayer, 16))
+end
+
+local function sendEmoteCommand(name)
+    local message = "/e " .. name
+    local channels = TextChatService:FindFirstChild("TextChannels")
+    if channels then
+        local general = channels:FindFirstChild("RBXGeneral")
+        if general and general:IsA("TextChannel") then
+            local ok = pcall(function() general:SendAsync(message) end)
+            if ok then return true end
+        end
+        for _, channel in ipairs(channels:GetChildren()) do
+            if channel:IsA("TextChannel") then
+                local ok = pcall(function() channel:SendAsync(message) end)
+                if ok then return true end
+            end
+        end
+    end
+    local legacy = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+    local remote = legacy and legacy:FindFirstChild("SayMessageRequest")
+    if remote then
+        local ok = pcall(function() remote:FireServer(message, "All") end)
+        if ok then return true end
+    end
+    return false
+end
+
+local function playEmote(name, isPreset)
+    if type(name) ~= "string" or name == "" then return end
+    local humanoid = getHumanoid()
+    if not humanoid then
+        setControlText(EmoteStatusControl, "Character not ready")
+        return
+    end
+    task.spawn(function()
+        local success, result = pcall(function()
+            return humanoid:PlayEmoteAsync(name)
+        end)
+        if success and result then
+            setControlText(EmoteStatusControl, "Playing: " .. name)
+            return
+        end
+        if isPreset then
+            if sendEmoteCommand(name) then
+                setControlText(EmoteStatusControl, "Command sent: " .. name)
+            else
+                setControlText(EmoteStatusControl, "Chat emotes unavailable")
+            end
+        else
+            setControlText(EmoteStatusControl, "Emote unavailable: " .. name)
+        end
+    end)
+end
+
+local function refreshEmoteData(preserveExisting)
+    local humanoid = getHumanoid()
+    local freshAvatarEmotes = {}
+    local descriptionRead = false
+
+    -- Do not clear the existing list just because the new character's
+    -- HumanoidDescription has not replicated yet.
+    if humanoid then
+        local okDescription, description = pcall(function()
+            return humanoid:GetAppliedDescription()
+        end)
+        if okDescription and description then
+            local okEmotes, data = pcall(function()
+                return description:GetEmotes()
+            end)
+            if okEmotes and type(data) == "table" then
+                descriptionRead = true
+                for name, ids in pairs(data) do
+                    if type(name) == "string" and type(ids) == "table" and #ids > 0 then
+                        freshAvatarEmotes[string.lower(name)] = name
+                    end
+                end
+            end
+        end
+    end
+
+    -- A successful non-empty response replaces the avatar cache. An explicit
+    -- manual refresh may also clear it when the avatar legitimately has none.
+    if descriptionRead and (next(freshAvatarEmotes) ~= nil or not preserveExisting) then
+        AvatarEmotes = freshAvatarEmotes
+    end
+
+    local nextEntries = {}
+    for _, name in pairs(AvatarEmotes) do
+        if type(name) == "string" then
+            nextEntries[#nextEntries + 1] = {name = name, kind = "AVATAR", preset = false}
+        end
+    end
+
+    for _, name in ipairs(PRESETS) do
+        if not AvatarEmotes[string.lower(name)] then
+            nextEntries[#nextEntries + 1] = {name = name, kind = "PRESET", preset = true}
+        end
+    end
+
+    table.sort(nextEntries, function(a, b)
+        return string.lower(a.name) < string.lower(b.name)
+    end)
+    Entries = nextEntries
+
+    if #Entries > 0 then
+        local found = false
+        for _, entry in ipairs(Entries) do
+            if entry.name == SelectedEmote then found = true break end
+        end
+        if not found then SelectedEmote = Entries[1].name end
+    end
+
+    return descriptionRead, #freshAvatarEmotes
+end
+
+local function filteredEmoteNames()
+    local result = {}
+    local query = string.lower(SearchQuery or "")
+    for _, entry in ipairs(Entries) do
+        local filterMatch = CurrentFilter == "ALL" or CurrentFilter == entry.kind
+        local textMatch = query == "" or string.find(string.lower(entry.name), query, 1, true) ~= nil
+        if filterMatch and textMatch then result[#result + 1] = entry.name end
+    end
+    if #result == 0 then result[1] = "(no matching emotes)" end
+    return result
+end
+
+local function renderEmoteDropdown()
+    if not EmoteDropdown then return end
+    local options = filteredEmoteNames()
+    if not table.find(options, SelectedEmote) then SelectedEmote = options[1] end
+    local ok = pcall(function()
+        EmoteDropdown:Refresh(options, true)
+    end)
+    if ok and type(EmoteDropdown.Set) == "function" then
+        pcall(function() EmoteDropdown:Set(SelectedEmote) end)
+    end
+    setControlText(EmoteStatusControl, "Showing " .. tostring(#Entries) .. " emotes")
+end
+
+local function getSelectedEntry()
+    for _, entry in ipairs(Entries) do
+        if entry.name == SelectedEmote then return entry end
+    end
+    return nil
+end
+
+-- Mobile quick-emote layer: the controls stay available while the Nexus menu is closed.
+local createMobileLayer -- forward declaration (render may need to recreate it)
+local function renderMobileButtons()
+    if not RuntimeAlive then return end
+    if not mobileLayer or not mobileLayer.Parent then
+        -- Recreate the persistent layer if the executor/game removed it.
+        if PlayerGui:FindFirstChild("NexusUtilityMobileEmotes") then
+            mobileLayer = PlayerGui:FindFirstChild("NexusUtilityMobileEmotes")
+        else
+            createMobileLayer()
+        end
+    end
+    for _, button in pairs(MobileButtons) do pcall(function() button:Destroy() end) end
+    MobileButtons = {}
+    if not mobileLayer.Enabled then return end
+    local selected = {}
+    for _, entry in ipairs(Entries) do
+        if MobileSelected[entry.name] then selected[#selected + 1] = entry end
+    end
+    local camera = Workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(400, 800)
+    for index, entry in ipairs(selected) do
+        local name = entry.name
+        local width, height = MobileButtonSize * 2.15, MobileButtonSize
+        local button = Instance.new("TextButton")
+        button.Name = "Mobile_" .. name
+        button.Size = UDim2.fromOffset(width, height)
+        local position = MobilePositions[name]
+        if not position then
+            position = UDim2.fromOffset(math.max(0, viewport.X - width - 12), math.max(8, viewport.Y - 105 - index * (MobileButtonSize + 8)))
+            MobilePositions[name] = position
+        end
+        local x = math.clamp(position.X.Offset, 0, math.max(0, viewport.X - width))
+        local y = math.clamp(position.Y.Offset, 0, math.max(0, viewport.Y - height))
+        button.Position = UDim2.fromOffset(x, y)
+        MobilePositions[name] = button.Position
+        button.BackgroundColor3 = Color3.fromRGB(47, 75, 135)
+        button.Text = name
+        button.TextColor3 = Color3.new(1, 1, 1)
+        button.TextSize = math.max(10, height * 0.24)
+        button.Font = Enum.Font.GothamBold
+        button.TextTruncate = Enum.TextTruncate.AtEnd
+        button.ZIndex = 45
+        button.Parent = mobileLayer
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 10)
+        corner.Parent = button
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(100, 140, 220)
+        stroke.Thickness = 1
+        stroke.Parent = button
+        MobileButtons[name] = button
+        button.Activated:Connect(function()
+            if LastDragged[name] and os.clock() < LastDragged[name] then return end
+            playEmote(name, entry.preset)
+        end)
+        button.InputBegan:Connect(function(input)
+            if MobileLocked then return end
+            local inputType = input.UserInputType
+            if inputType == Enum.UserInputType.Touch or inputType == Enum.UserInputType.MouseButton1 then
+                DragState = {button = button, name = name, start = input.Position, startPos = button.Position, inputType = inputType, moved = false}
+            end
+        end)
+    end
+end
+
+local function updateMobileSizes()
+    local camera = Workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(400, 800)
+    for name, button in pairs(MobileButtons) do
+        local width, height = MobileButtonSize * 2.15, MobileButtonSize
+        button.Size = UDim2.fromOffset(width, height)
+        button.TextSize = math.max(10, MobileButtonSize * 0.24)
+        local x = math.clamp(button.Position.X.Offset, 0, math.max(0, viewport.X - width))
+        local y = math.clamp(button.Position.Y.Offset, 0, math.max(0, viewport.Y - height))
+        button.Position = UDim2.fromOffset(x, y)
+        MobilePositions[name] = button.Position
+    end
+    setControlText(MobileSizeStatusControl, "Floating button size: " .. tostring(MobileButtonSize) .. " px")
+end
+
+local function changeMobileButtonSize(delta)
+    MobileButtonSize = math.clamp(MobileButtonSize + delta, 36, 78)
+    updateMobileSizes()
+    renderMobileButtons()
+end
+
+local function setMobileButtonsLocked(value)
+    MobileLocked = value and true or false
+    if MobileLocked then DragState = nil end
+    notify("Mobile Emotes", MobileLocked and "Floating buttons locked" or "Floating buttons unlocked", 1.5)
+end
+
+local function resetMobilePositions()
+    table.clear(MobilePositions)
+    renderMobileButtons()
+end
+
+local MobileInputChangedConnection, MobileInputEndedConnection
+
+createMobileLayer = function()
+    if mobileLayer and mobileLayer.Parent then return mobileLayer end
+
+    local old = PlayerGui:FindFirstChild("NexusUtilityMobileEmotes")
+    if old and old ~= mobileLayer then pcall(function() old:Destroy() end) end
+
+    mobileLayer = Instance.new("ScreenGui")
+    mobileLayer.Name = "NexusUtilityMobileEmotes"
+    mobileLayer.ResetOnSpawn = false
+    mobileLayer.DisplayOrder = 999
+    mobileLayer.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    mobileLayer.Enabled = UserInputService.TouchEnabled
+    mobileLayer.Parent = PlayerGui
+
+    if MobileInputChangedConnection then
+        pcall(function() MobileInputChangedConnection:Disconnect() end)
+        MobileInputChangedConnection = nil
+    end
+    if MobileInputEndedConnection then
+        pcall(function() MobileInputEndedConnection:Disconnect() end)
+        MobileInputEndedConnection = nil
+    end
+
+    MobileInputChangedConnection = track(UserInputService.InputChanged:Connect(function(input)
+        local data = DragState
+        if not data then return end
+        local touch = data.inputType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch
+        local mouse = data.inputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement
+        if not touch and not mouse then return end
+
+        local delta = input.Position - data.start
+        if delta.Magnitude > 5 then
+            data.moved = true
+            LastDragged[data.name] = os.clock() + 0.4
+        end
+        if data.moved and not MobileLocked then
+            local camera = Workspace.CurrentCamera
+            if not camera then return end
+            local viewport = camera.ViewportSize
+            local button = data.button
+            local x = math.clamp(data.startPos.X.Offset + delta.X, 0, math.max(0, viewport.X - button.AbsoluteSize.X))
+            local y = math.clamp(data.startPos.Y.Offset + delta.Y, 0, math.max(0, viewport.Y - button.AbsoluteSize.Y))
+            button.Position = UDim2.fromOffset(x, y)
+            MobilePositions[data.name] = button.Position
+        end
+    end))
+
+    MobileInputEndedConnection = track(UserInputService.InputEnded:Connect(function(input)
+        local data = DragState
+        if not data then return end
+        local touch = data.inputType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch
+        local mouse = data.inputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1
+        if touch or mouse then
+            if data.moved then LastDragged[data.name] = os.clock() + 0.4 end
+            DragState = nil
+        end
+    end))
+
+    return mobileLayer
+end
+
+local function addEmoteMobileButton()
+    local entry = getSelectedEntry()
+    if not entry then return end
+    MobileSelected[entry.name] = not MobileSelected[entry.name]
+    if not MobileSelected[entry.name] then MobilePositions[entry.name] = nil end
+    renderMobileButtons()
+    notify("Mobile Emote", entry.name .. (MobileSelected[entry.name] and " added" or " removed"), 2)
+end
+
+local function bindSelectedEmote()
+    local entry = getSelectedEntry()
+    if not entry then return end
+    if not UserInputService.KeyboardEnabled then
+        setControlText(EmoteStatusControl, "Keyboard unavailable on this device")
+        return
+    end
+    BindingTarget = entry.name
+    setControlText(EmoteStatusControl, "Press a key for " .. entry.name .. " (Esc cancels, Backspace clears)")
+end
+
+local function clearSelectedBinding()
+    if not SelectedEmote then return end
+    local old = Bindings[SelectedEmote]
+    if old then KeyOwners[old] = nil end
+    Bindings[SelectedEmote] = nil
+    setControlText(EmoteStatusControl, "Key binding cleared")
+end
+
+track(UserInputService.InputBegan:Connect(function(input, processed)
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+    local key = input.KeyCode.Name
+    if BindingTarget then
+        if key == "Escape" then
+            BindingTarget = nil
+            setControlText(EmoteStatusControl, "Binding cancelled")
+            return
+        end
+        if key == "Backspace" then
+            local old = Bindings[BindingTarget]
+            if old then KeyOwners[old] = nil end
+            Bindings[BindingTarget] = nil
+            BindingTarget = nil
+            setControlText(EmoteStatusControl, "Key removed")
+            return
+        end
+        local old = Bindings[BindingTarget]
+        if old then KeyOwners[old] = nil end
+        local previousName = KeyOwners[key]
+        if previousName then Bindings[previousName] = nil end
+        Bindings[BindingTarget] = key
+        KeyOwners[key] = BindingTarget
+        BindingTarget = nil
+        setControlText(EmoteStatusControl, "Key assigned: " .. key)
+        return
+    end
+    if processed or UserInputService:GetFocusedTextBox() then return end
+    local name = KeyOwners[key]
+    if name then
+        local preset = false
+        for _, presetName in ipairs(PRESETS) do
+            if presetName == name then preset = true break end
+        end
+        playEmote(name, preset)
+    end
+end))
+
+-- Target and ESP state. Silent Aim V3 / hitbox expansion state is intentionally absent.
+local DFX_Players = Players
+local DFX_RunService = RunService
+local DFX_UIS = UserInputService
+local DFX_Workspace = Workspace
+local DFX_LocalPlayer = LocalPlayer
+local DFX_PlayerGui = PlayerGui
+local DFX_State = {
+    EspEnabled = false,
+    EspHighlight = false,
+    EspBox = true,
+    EspName = true,
+    EspHealth = true,
+    EspHeadDot = false,
+    EspHealthColor = false,
+    EspTeamTarget = "Enemies",
+    EspMaxDistance = 2000,
+}
+DFX_HKState = {
+    Enabled = false,
+    Methods = {Raycast = true, FireServer = false, InvokeServer = false, MouseHit = false},
+    TeamTarget = "Enemies",
+    TargetPart = "Head",
+    -- Crosshair priority makes target selection follow the center of the visible FOV.
+    Priority = "Closest To Crosshair",
+    MinTargetHealth = 5, -- strict filter: only HP greater than 5 is eligible
+    WallCheck = false,
+    HitChance = 100,
+    HeadshotChance = 100,
+    FovRadius = 100,
+    FovVisible = true,
+    TracerEnabled = true,
+    ThreeSixtyMode = false,
+    TargetRange = 500,
+    Prediction = 0,
+    BulletTeleport = false,
+    Wallbang = false,
+    RemoteNames = "hit,bullet,projectile,hitscan",
+    RemoteNameTokens = {"hit", "bullet", "projectile", "hitscan"},
+    CurrentPlayer = nil,
+    CurrentPart = nil,
+    LastTargetScan = 0,
+    TargetScanInterval = 0.20,
+    HookReady = false,
+    HookStatus = "Not initialized",
+    Hotkey = Enum.KeyCode.R,
+}
+-- Random target-part selection is cached per character so the tracer and HK
+-- use the same actual body part instead of flickering between parts every scan.
+local DFX_HKRandomPartCache = setmetatable({}, {__mode = "k"})
+
+local function createNexusWindow()
+    DFX_SetBootStatus("Downloading Nexus UI library...", false)
+    local urls = {
+        "https://sirius.menu/gen2",
+        "https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua"
+    }
+    local source
+    for _, url in ipairs(urls) do
+        local ok, result = pcall(game.HttpGet, game, url)
+        if ok and type(result) == "string" and #result > 100 then
+            source = result
+            break
+        end
+    end
+    if not source then error("Could not download the Nexus/Rayfield UI library. Check executor HTTP access or network connection.") end
+    DFX_SetBootStatus("UI library downloaded. Creating window...", false)
+    local loader = loadstring or load
+    if type(loader) ~= "function" then error("Executor does not provide loadstring") end
+    local okLoad, lib = pcall(function() return loader(source)() end)
+    if not okLoad or type(lib) ~= "table" then error("Could not initialize Rayfield: " .. tostring(lib)) end
+    nexusLib = lib
+
+    local okWindow, window = pcall(function()
+        return lib:CreateWindow({
+            name = "Nexus Utility",
+            subtitle = "Emotes | Silent Aim (HK) | ESP | Trigger | Camlock",
+            showName = "Nexus Utility",
+            sidebarLayout = true,
+            profile = "Free",
+            theme = {
+                AccentColor = Color3.fromRGB(165, 80, 255),
+                AccentStroke = Color3.fromRGB(40, 40, 40),
+                AccentGlow = 0.1,
+                TextColor = Color3.fromRGB(220, 220, 220),
+                BackgroundColor = Color3.fromRGB(12, 12, 12),
+                ElementColor = Color3.fromRGB(20, 20, 20),
+            },
+            configuration = {autoSave = false, autoLoad = false, fileName = "NexusUtility_Emote_HK_ESP"},
+        })
+    end)
+    if not okWindow or not window then error("Could not create Nexus window: " .. tostring(window)) end
+    DFX_SetBootStatus("Creating Nexus tabs and controls...", false)
+    nexusWindow = window
+    local okScreen, screen = pcall(function() return window.screenGui end)
+    if okScreen and typeof(screen) == "Instance" and screen:IsA("ScreenGui") then nexusScreen = screen end
+
+    local function newTab(name)
+        local ok, tab = pcall(function() return window:CreateTab({name = name}) end)
+        if not ok then warn("[Nexus Utility] Tab failed: " .. name .. " / " .. tostring(tab)) end
+        return ok and tab or nil
+    end
+
+    local emoteTab = newTab("Emotes")
+    make(emoteTab, "Section", {name = "Avatar Emotes + Presets"})
+    make(emoteTab, "Input", {
+        name = "Search emotes",
+        placeholder = "Type part of an emote name",
+        callback = function(value)
+            SearchQuery = tostring(value or "")
+            renderEmoteDropdown()
+        end,
+    })
+    make(emoteTab, "Dropdown", {
+        name = "Emote category",
+        options = {"ALL", "AVATAR", "PRESET"},
+        currentOption = CurrentFilter,
+        callback = function(value)
+            CurrentFilter = tostring(first(value) or "ALL")
+            renderEmoteDropdown()
+        end,
+    })
+    EmoteDropdown = make(emoteTab, "Dropdown", {
+        name = "Select emote",
+        options = filteredEmoteNames(),
+        currentOption = SelectedEmote,
+        callback = function(value)
+            local selected = first(value)
+            if type(selected) == "string" and selected ~= "(no matching emotes)" then SelectedEmote = selected end
+        end,
+    })
+    EmoteStatusControl = make(emoteTab, "Text", {name = "Status", text = "Loading emotes..."})
+    make(emoteTab, "Button", {name = "Play selected emote", callback = function()
+        local entry = getSelectedEntry()
+        if entry then playEmote(entry.name, entry.preset) else notify("Emotes", "Select a valid emote first", 2) end
+    end})
+    make(emoteTab, "Button", {name = "Refresh emote list", callback = function()
+        refreshEmoteData(false)
+        renderEmoteDropdown()
+        renderMobileButtons()
+    end})
+    make(emoteTab, "Button", {name = "Add / remove mobile button", callback = addEmoteMobileButton})
+    make(emoteTab, "Button", {name = "Bind key to selected emote", callback = bindSelectedEmote})
+    make(emoteTab, "Button", {name = "Clear selected emote key", callback = clearSelectedBinding})
+    make(emoteTab, "Section", {name = "Floating Mobile Emote Buttons"})
+    MobileSizeStatusControl = make(emoteTab, "Text", {name = "Button size", text = "Floating button size: " .. tostring(MobileButtonSize) .. " px"})
+    make(emoteTab, "Button", {name = "Decrease mobile button size", callback = function() changeMobileButtonSize(-4) end})
+    make(emoteTab, "Button", {name = "Increase mobile button size", callback = function() changeMobileButtonSize(4) end})
+    make(emoteTab, "Toggle", {name = "Lock floating mobile buttons", value = MobileLocked, callback = setMobileButtonsLocked})
+    make(emoteTab, "Button", {name = "Reset mobile button positions", callback = resetMobilePositions})
+    make(emoteTab, "Text", {name = "Mobile button note", text = "Add or remove the selected emote above. Move floating buttons by dragging them in-game; lock them here when positioning is finished."})
+
+    local hkTab = newTab("Silent Aim (HK)")
+    make(hkTab, "Section", {name = "Silent Aim (HK)"})
+    make(hkTab, "Toggle", {name = "Silent Aim HK", value = DFX_HKState.Enabled, callback = function(value)
+        DFX_HKState.Enabled = value and true or false
+        if not DFX_HKState.Enabled then
+            DFX_HKState.CurrentPlayer = nil
+            DFX_HKState.CurrentPart = nil
+        end
+    end})
+    make(hkTab, "Toggle", {name = "Hook Workspace:Raycast", value = DFX_HKState.Methods.Raycast, callback = function(v) DFX_HKState.Methods.Raycast = v and true or false end})
+    make(hkTab, "Toggle", {name = "Hook RemoteEvent:FireServer", value = DFX_HKState.Methods.FireServer, callback = function(v) DFX_HKState.Methods.FireServer = v and true or false end})
+    make(hkTab, "Toggle", {name = "Hook RemoteFunction:InvokeServer", value = DFX_HKState.Methods.InvokeServer, callback = function(v) DFX_HKState.Methods.InvokeServer = v and true or false end})
+    make(hkTab, "Toggle", {name = "Hook Mouse.Hit / Mouse.Target", value = DFX_HKState.Methods.MouseHit, callback = function(v) DFX_HKState.Methods.MouseHit = v and true or false end})
+    local function addHKDropdown(name, options, current, setter)
+        make(hkTab, "Dropdown", {name = name, options = options, currentOption = current, callback = function(value)
+            local picked = first(value)
+            if table.find(options, picked) then setter(picked) end
+        end})
+    end
+    addHKDropdown("HK target part", {"Head", "HumanoidRootPart", "Torso", "Random"}, DFX_HKState.TargetPart, function(v)
+        DFX_HKState.TargetPart = v
+        table.clear(DFX_HKRandomPartCache)
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+    end)
+    addHKDropdown("HK team target", {"Enemies", "Teams", "All"}, DFX_HKState.TeamTarget, function(v) DFX_HKState.TeamTarget = v end)
+    addHKDropdown("HK priority", {"Closest", "Closest To Crosshair", "Lowest Health"}, DFX_HKState.Priority, function(v)
+        DFX_HKState.Priority = v
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+        DFX_HKState.LastTargetScan = 0
+    end)
+    make(hkTab, "Text", {name = "Minimum target HP", text = "Tracer / HK target requires HP > 5. Targets with HP 0–5 are excluded."})
+    make(hkTab, "Toggle", {name = "HK wall check", value = DFX_HKState.WallCheck, callback = function(v) DFX_HKState.WallCheck = v and true or false end})
+    make(hkTab, "Toggle", {name = "360 degree target mode", value = DFX_HKState.ThreeSixtyMode, callback = function(v) DFX_HKState.ThreeSixtyMode = v and true or false end})
+    make(hkTab, "Toggle", {name = "Show HK FOV circle", value = DFX_HKState.FovVisible, callback = function(v) DFX_HKState.FovVisible = v and true or false end})
+    make(hkTab, "Toggle", {name = "HK FOV target tracer line", value = DFX_HKState.TracerEnabled, callback = function(v)
+        DFX_HKState.TracerEnabled = v and true or false
+    end})
+    make(hkTab, "Text", {name = "HK tracer note", text = "Tracer follows the selected live target inside the same FOV circle. HP 0–5 is excluded; targets must have HP greater than 5. Tracer is hidden in 360 mode or when no valid target is selected."})
+    make(hkTab, "Toggle", {name = "Bullet teleport option", value = DFX_HKState.BulletTeleport, callback = function(v) DFX_HKState.BulletTeleport = v and true or false end})
+    make(hkTab, "Toggle", {name = "Wallbang argument option", value = DFX_HKState.Wallbang, callback = function(v) DFX_HKState.Wallbang = v and true or false end})
+    local function addHKNumber(name, initial, minValue, maxValue, setter)
+        make(hkTab, "Input", {name = name, placeholder = tostring(initial), callback = function(raw)
+            local value = tonumber(raw)
+            if value then setter(math.clamp(value, minValue, maxValue)) end
+        end})
+    end
+    addHKNumber("HK FOV radius", DFX_HKState.FovRadius, 20, 600, function(v) DFX_HKState.FovRadius = math.floor(v) end)
+    addHKNumber("HK target range", DFX_HKState.TargetRange, 25, 5000, function(v) DFX_HKState.TargetRange = math.floor(v) end)
+    addHKNumber("HK hit chance (%)", DFX_HKState.HitChance, 0, 100, function(v) DFX_HKState.HitChance = math.floor(v) end)
+    addHKNumber("HK headshot chance (%)", DFX_HKState.HeadshotChance, 0, 100, function(v) DFX_HKState.HeadshotChance = math.floor(v) end)
+    addHKNumber("HK prediction (seconds)", DFX_HKState.Prediction, 0, 0.5, function(v) DFX_HKState.Prediction = v end)
+    make(hkTab, "Input", {name = "Remote name filters", placeholder = DFX_HKState.RemoteNames, callback = function(v) DFX_HKState.RemoteNames = tostring(v or "") end})
+    make(hkTab, "Input", {name = "HK hotkey", placeholder = DFX_HKState.Hotkey.Name, callback = function(v)
+        local keyName = string.upper((tostring(v or ""):gsub("%s+", "")))
+        local keyCode = Enum.KeyCode[keyName]
+        if keyCode then
+            DFX_HKState.Hotkey = keyCode
+            notify("Silent Aim (HK)", "Hotkey set to " .. keyCode.Name, 2)
+        else
+            notify("Silent Aim (HK)", "Unknown KeyCode", 2)
+        end
+    end})
+    DFX_HKStatusControl = make(hkTab, "Text", {name = "Hook status", text = "HK hook status: initializing"})
+    make(hkTab, "Text", {name = "Target status", text = "The current target is shown in Hook status while HK is enabled."})
+    DFX_AddKillSoundControls(hkTab, "HK")
+
+    -- New standalone Trigger tab. Existing HK and ESP controls are unchanged.
+    local triggerTab = newTab("Trigger")
+    make(triggerTab, "Section", {name = "Hold Trigger Helper"})
+    make(triggerTab, "Toggle", {name = "Enable Trigger helper", value = DFX_TriggerState.Enabled, callback = DFX_SetTriggerEnabled})
+    make(triggerTab, "Input", {name = "Autoclick speed (clicks per second)", placeholder = tostring(DFX_TriggerState.ClicksPerSecond), callback = function(raw)
+        local value = tonumber(raw)
+        if value then
+            DFX_TriggerState.ClicksPerSecond = math.clamp(math.floor(value + 0.5), 1, 30)
+            DFX_SetTriggerStatus("Autoclick speed set to " .. tostring(DFX_TriggerState.ClicksPerSecond) .. " CPS")
+        end
+    end})
+    make(triggerTab, "Input", {name = "Hold hotkey", placeholder = DFX_TriggerState.Hotkey.Name, callback = function(raw)
+        local keyName = string.upper((tostring(raw or ""):gsub("%s+", "")))
+        local keyCode = Enum.KeyCode[keyName]
+        if keyCode then
+            DFX_TriggerState.Hotkey = keyCode
+            notify("Trigger", "Hold key set to " .. keyCode.Name, 2)
+        else
+            notify("Trigger", "Unknown KeyCode", 2)
+        end
+    end})
+    DFX_TriggerHoldControl = make(triggerTab, "Button", {name = "Toggle Trigger Hold (inside UI)", callback = function()
+        if not DFX_TriggerState.Enabled then
+            DFX_SetTriggerStatus("Enable Trigger helper first")
+            return
+        end
+        DFX_SetTriggerHolding(not DFX_TriggerState.Holding)
+    end})
+    DFX_TriggerStatusControl = make(triggerTab, "Text", {name = "Trigger status", text = "Trigger status: Disabled"})
+    make(triggerTab, "Text", {name = "Trigger usage", text = "Enable the helper, equip a supported Tool, then use the in-menu button or hold the keyboard hotkey. CPS controls helper-side activation requests; Tool.Enabled and the experience's cooldown / server validation remain in control. No screen-touch or mouse injection is used, so camera touch input remains available."})
+
+    -- Standalone Knife tab. This affects only the local player's Knife Tool.
+    local knifeTab = newTab("Knife")
+    make(knifeTab, "Section", {name = "Local Knife Hit Control"})
+    make(knifeTab, "Toggle", {
+        name = "Disable my knife hits",
+        value = DFX_KnifeHitState.Enabled,
+        callback = DFX_SetKnifeHitEnabled,
+    })
+    DFX_KnifeHitState.StatusControl = make(knifeTab, "Text", {
+        name = "Knife status",
+        text = "Knife status: OFF",
+    })
+    make(knifeTab, "Text", {
+        name = "Scope",
+        text = "Only filters local touch events on parts inside your own Knife Tool. Tool.Enabled stays unchanged so shop clicks and normal Tool interactions remain available. Other players are untouched. Server-authoritative or remote-based knife damage may still require game-side support.",
+    })
+
+    -- Standalone Camlock tab: a preview line identifies a candidate first;
+    -- pressing the UI button then locks that exact candidate. No FOV circle.
+    local camlockTab = newTab("Camlock")
+    make(camlockTab, "Section", {name = "Camlock Line Preview + Camera Assist"})
+    make(camlockTab, "Toggle", {name = "Show Camlock preview line", value = DFX_CamlockState.PreviewEnabled, callback = function(v)
+        DFX_CamlockState.PreviewEnabled = v and true or false
+        if not DFX_CamlockState.PreviewEnabled then
+            -- Hiding the line must not erase the cached/locked target.
+            -- The render loop hides the visual while continuing an active lock.
+            if DFX_CamlockState.LockActive then
+                DFX_SetCamlockStatus("Preview hidden; lock remains active")
+            else
+                DFX_SetCamlockStatus("Preview hidden; last target retained")
+            end
+        else
+            DFX_CamlockState.LastScan = 0
+            DFX_SetCamlockStatus(DFX_CamlockState.LockActive and "Preview enabled; keeping locked target" or "Preview enabled; waiting for visible target")
+        end
+    end})
+    DFX_CamlockToggleControl = make(camlockTab, "Button", {name = "Toggle Camlock (locks last valid target)", callback = DFX_ToggleCamlock})
+    make(camlockTab, "Toggle", {name = "Show floating Camlock button", value = DFX_CamlockFloatingVisible, callback = DFX_SetCamlockFloatingVisible})
+    make(camlockTab, "Toggle", {name = "Lock floating Camlock button position", value = DFX_CamlockState.ButtonPositionLocked, callback = function(v)
+        DFX_CamlockState.ButtonPositionLocked = v and true or false
+        if DFX_CamlockState.ButtonPositionLocked then
+            DFX_CamlockButtonDrag = nil
+        end
+        DFX_UpdateCamlockFloatingButton()
+        DFX_SaveCamlockButtonPrefs()
+        notify("Camlock", DFX_CamlockState.ButtonPositionLocked and "Button position locked" or "Button position unlocked", 1.5)
+    end})
+    make(camlockTab, "Button", {name = "Reset Camlock button position", callback = function()
+        DFX_CamlockButtonPosition = UDim2.new(1, -166, 0.62, 0)
+        if DFX_CamlockFloatingButton then
+            DFX_CamlockFloatingButton.Position = DFX_CamlockButtonPosition
+        end
+        DFX_SaveCamlockButtonPrefs()
+    end})
+    make(camlockTab, "Dropdown", {name = "Camlock mode", options = {"Normal", "Smooth"}, currentOption = DFX_CamlockState.Mode, callback = function(v)
+        local picked = first(v)
+        if picked == "Normal" or picked == "Smooth" then DFX_CamlockState.Mode = picked end
+    end})
+    make(camlockTab, "Dropdown", {name = "Camlock target part", options = {"Head", "HumanoidRootPart", "Torso", "Random"}, currentOption = DFX_CamlockState.TargetPart, callback = function(v)
+        local picked = first(v)
+        if picked == "Head" or picked == "HumanoidRootPart" or picked == "Torso" or picked == "Random" then
+            DFX_CamlockState.TargetPart = picked
+            table.clear(DFX_CamlockRandomPartCache)
+            -- Changing the future target-part preference must not unlock the
+            -- already locked player. The current LockedPart remains pinned until
+            -- manual release or that player's death.
+            if not DFX_CamlockState.LockActive then
+                DFX_CamlockState.CandidatePlayer = nil
+                DFX_CamlockState.CandidatePart = nil
+                DFX_CamlockState.CandidateCharacter = nil
+            end
+            DFX_CamlockState.LastScan = 0
+        end
+    end})
+    make(camlockTab, "Dropdown", {name = "Camlock team target", options = {"Enemies", "Teams", "All"}, currentOption = DFX_CamlockState.TeamTarget, callback = function(v)
+        local picked = first(v)
+        if picked == "Enemies" or picked == "Teams" or picked == "All" then
+            DFX_CamlockState.TeamTarget = picked
+            DFX_CamlockState.LastScan = 0
+        end
+    end})
+    make(camlockTab, "Dropdown", {name = "Camlock priority", options = {"Closest To Crosshair", "Closest", "Lowest Health"}, currentOption = DFX_CamlockState.Priority, callback = function(v)
+        local picked = first(v)
+        if picked == "Closest To Crosshair" or picked == "Closest" or picked == "Lowest Health" then
+            DFX_CamlockState.Priority = picked
+            DFX_CamlockState.LastScan = 0
+        end
+    end})
+    make(camlockTab, "Input", {name = "Camlock max range", placeholder = tostring(DFX_CamlockState.TargetRange), callback = function(v)
+        local number = tonumber(v)
+        if number then DFX_CamlockState.TargetRange = math.clamp(math.floor(number), 25, 5000); DFX_CamlockState.LastScan = 0 end
+    end})
+    make(camlockTab, "Input", {name = "Camlock smoothness (0.01–1.00)", placeholder = tostring(DFX_CamlockState.Smoothness), callback = function(v)
+        local number = tonumber(v)
+        if number then DFX_CamlockState.Smoothness = math.clamp(number, 0.01, 1) end
+    end})
+    make(camlockTab, "Input", {name = "Camlock prediction (seconds)", placeholder = tostring(DFX_CamlockState.Prediction), callback = function(v)
+        local number = tonumber(v)
+        if number then DFX_CamlockState.Prediction = math.clamp(number, 0, 0.5) end
+    end})
+    make(camlockTab, "Input", {name = "Camlock toggle hotkey", placeholder = DFX_CamlockState.Hotkey.Name, callback = function(v)
+        local keyName = string.upper((tostring(v or ""):gsub("%s+", "")))
+        local keyCode = Enum.KeyCode[keyName]
+        if keyCode then
+            DFX_CamlockState.Hotkey = keyCode
+            notify("Camlock", "Toggle key set to " .. keyCode.Name, 2)
+        else
+            notify("Camlock", "Unknown KeyCode", 2)
+        end
+    end})
+    DFX_CamlockTargetNameControl = make(camlockTab, "Text", {name = "Current target", text = "Target: —"})
+    DFX_CamlockStatusControl = make(camlockTab, "Text", {name = "Camlock status", text = "Camlock status: Preview ready; waiting for target"})
+    DFX_AddKillSoundControls(camlockTab, "Camlock")
+    make(camlockTab, "Text", {name = "Camlock note", text = "Camlock uses a line preview only; it has no FOV ring. Targets must have HP greater than 5. Wait until the line points to the intended visible target, then press Toggle Camlock. Press again to release. Normal = direct camera alignment; Smooth = gradual camera alignment."})
+
+    local espTab = newTab("ESP")
+    make(espTab, "Section", {name = "ESP visuals"})
+    make(espTab, "Toggle", {name = "ESP master", value = DFX_State.EspEnabled, callback = function(v) DFX_State.EspEnabled = v and true or false end})
+    make(espTab, "Toggle", {name = "Highlight ESP", value = DFX_State.EspHighlight, callback = function(v) DFX_State.EspHighlight = v and true or false end})
+    make(espTab, "Toggle", {name = "Box ESP", value = DFX_State.EspBox, callback = function(v) DFX_State.EspBox = v and true or false end})
+    make(espTab, "Toggle", {name = "Name ESP", value = DFX_State.EspName, callback = function(v) DFX_State.EspName = v and true or false end})
+    make(espTab, "Toggle", {name = "Health ESP", value = DFX_State.EspHealth, callback = function(v) DFX_State.EspHealth = v and true or false end})
+    make(espTab, "Toggle", {name = "Head dot ESP", value = DFX_State.EspHeadDot, callback = function(v) DFX_State.EspHeadDot = v and true or false end})
+    make(espTab, "Toggle", {name = "Color by health", value = DFX_State.EspHealthColor, callback = function(v) DFX_State.EspHealthColor = v and true or false end})
+    make(espTab, "Dropdown", {name = "ESP team target", options = {"Enemies", "Teams", "All"}, currentOption = DFX_State.EspTeamTarget, callback = function(v)
+        local picked = first(v)
+        if picked == "Enemies" or picked == "Teams" or picked == "All" then DFX_State.EspTeamTarget = picked end
+    end})
+    make(espTab, "Input", {name = "ESP max distance", placeholder = tostring(DFX_State.EspMaxDistance), callback = function(v)
+        local number = tonumber(v)
+        if number then DFX_State.EspMaxDistance = math.clamp(math.floor(number), 100, 10000) end
+    end})
+    make(espTab, "Button", {name = "Unload Nexus Utility", callback = teardown})
+end
+
+-- Initialize optional emote/mobile pieces independently so one failure cannot
+-- prevent the main Nexus window from being created.
+local emoteInitOK, emoteInitError = pcall(refreshEmoteData, true)
+if not emoteInitOK then warn("[Nexus Utility] Emote initialization warning: " .. tostring(emoteInitError)) end
+local mobileInitOK, mobileInitError = pcall(createMobileLayer)
+if not mobileInitOK then warn("[Nexus Utility] Mobile layer initialization warning: " .. tostring(mobileInitError)) end
+DFX_SetBootStatus("Core services ready. Loading Nexus menu...", false)
+DFX_RetryNexusUI = function()
+    DFX_SetBootStatus("Retrying Nexus UI initialization...", false)
+    if nexusWindow then
+        pcall(function() if not nexusWindow.unloaded then nexusWindow:Unload() end end)
+        nexusWindow = nil
+        nexusLib = nil
+    end
+    local ok, err = pcall(createNexusWindow)
+    if ok then
+        if DFX_BootGui and DFX_BootGui.Parent then DFX_BootGui:Destroy() end
+        DFX_BootGui = nil
+        return true
+    end
+    warn("[Nexus Utility] UI error: " .. tostring(err))
+    DFX_SetBootStatus("Nexus UI failed to load:\n" .. tostring(err), true)
+    return false
+end
+local okMenu = DFX_RetryNexusUI()
+-- On failure, DFX_RetryNexusUI has already placed the exact error text in the
+-- fallback panel and exposed its RETRY UI button. Do not overwrite that detail.
+renderEmoteDropdown()
+setControlText(MobileSizeStatusControl, "Floating button size: " .. tostring(MobileButtonSize) .. " px")
+DFX_SetTriggerStatus("Disabled")
+
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or UserInputService:GetFocusedTextBox() then return end
+    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == DFX_TriggerState.Hotkey then
+        DFX_SetTriggerHolding(true)
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == DFX_TriggerState.Hotkey then
+        DFX_SetTriggerHolding(false)
+    end
+end))
+
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or UserInputService:GetFocusedTextBox() or BindingTarget then return end
+    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == DFX_CamlockState.Hotkey then
+        DFX_ToggleCamlock()
+    end
+end))
+
+track(LocalPlayer.CharacterRemoving:Connect(function()
+    DFX_TriggerState.Holding = false
+    DFX_UpdateTriggerButton()
+    if DFX_TriggerState.Enabled then DFX_SetTriggerStatus("Waiting for character") end
+end))
+
+local function scheduleEmoteRefresh(character)
+    EmoteRefreshGeneration += 1
+    local generation = EmoteRefreshGeneration
+    task.spawn(function()
+        character = character or LocalPlayer.Character
+        if not character then return end
+
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+            or character:WaitForChild("Humanoid", 12)
+        if not humanoid then return end
+
+        -- Wait a little longer than the first spawn tick: GetAppliedDescription()
+        -- can briefly return before the player's emote data has populated.
+        for attempt = 1, 10 do
+            if not RuntimeAlive or generation ~= EmoteRefreshGeneration then return end
+            if LocalPlayer.Character ~= character then return end
+
+            local okDescription, description = pcall(function()
+                return humanoid:GetAppliedDescription()
+            end)
+            if okDescription and description then
+                local okEmotes, data = pcall(function() return description:GetEmotes() end)
+                if okEmotes and type(data) == "table" and next(data) ~= nil then
+                    break
+                end
+            end
+            task.wait(0.35)
+        end
+
+        if not RuntimeAlive or generation ~= EmoteRefreshGeneration then return end
+        refreshEmoteData(true)
+        renderEmoteDropdown()
+        createMobileLayer()
+        renderMobileButtons()
+    end)
+end
+
+track(LocalPlayer.CharacterAdded:Connect(function(character)
+    scheduleEmoteRefresh(character)
+end))
+
+track(LocalPlayer.CharacterAppearanceLoaded:Connect(function(character)
+    scheduleEmoteRefresh(character)
+end))
+
+-- Also recover if the executor removes the separate ScreenGui during respawn.
+track(PlayerGui.ChildRemoved:Connect(function(child)
+    if child.Name == "NexusUtilityMobileEmotes" and RuntimeAlive then
+        task.defer(function()
+            if not RuntimeAlive then return end
+            if not PlayerGui:FindFirstChild("NexusUtilityMobileEmotes") then
+                mobileLayer = nil
+                createMobileLayer()
+                renderMobileButtons()
+            end
+        end)
+    end
+end))
+
+if LocalPlayer.Character then
+    scheduleEmoteRefresh(LocalPlayer.Character)
+end
+
+
+local function DFX_InitializeVisualRuntime()
+local DFX_DefaultColor = Color3.fromRGB(165, 80, 255)
+local DFX_TargetColor = Color3.fromRGB(80, 255, 130)
+local DFX_EspColor = Color3.fromRGB(175, 115, 255)
+DFX_EspObjects = {}
+local DFX_TargetScanInterval = 0.20
+-- ESP work is spread across short batches instead of updating every player
+-- in one large burst. The batch size adapts to the current server population.
+local DFX_EspNextBatch = 0
+local DFX_EspCursor = 1
+local DFX_EspWasEnabled = false
+local DFX_PlayerSnapshot, DFX_PlayerSet = {}, {}
+
+local function DFX_GetEspBatchSettings(playerCount)
+    if playerCount <= 12 then return 4, 0.05 end
+    if playerCount <= 24 then return 4, 0.06 end
+    if playerCount <= 40 then return 5, 0.07 end
+    if playerCount <= 60 then return 6, 0.08 end
+    return 7, 0.09
+end
+
+local function DFX_GetHKScanInterval()
+    local playerCount = math.max(0, #DFX_PlayerSnapshot - 1)
+    -- Preserve the original load-aware scan cadence for crowded servers.
+    if playerCount >= 50 then return 0.32 end
+    if playerCount >= 35 then return 0.27 end
+    if playerCount >= 20 then return 0.23 end
+    if playerCount >= 10 then return 0.19 end
+    return 0.15
+end
+
+local function DFX_GetHKTurnRescanCooldown()
+    local playerCount = math.max(0, #DFX_PlayerSnapshot - 1)
+    if playerCount >= 50 then return 0.22 end
+    if playerCount >= 35 then return 0.18 end
+    if playerCount >= 20 then return 0.15 end
+    return 0.10
+end
+local function DFX_AddCachedPlayer(plr)
+    if plr and not DFX_PlayerSet[plr] then
+        DFX_PlayerSet[plr] = true
+        DFX_PlayerSnapshot[#DFX_PlayerSnapshot + 1] = plr
+    end
+end
+local function DFX_RemoveCachedPlayer(plr)
+    if not DFX_PlayerSet[plr] then return end
+    DFX_PlayerSet[plr] = nil
+    for index = #DFX_PlayerSnapshot, 1, -1 do
+        if DFX_PlayerSnapshot[index] == plr then table.remove(DFX_PlayerSnapshot, index) break end
+    end
+end
+track(DFX_Players.PlayerAdded:Connect(DFX_AddCachedPlayer))
+for _, plr in ipairs(DFX_Players:GetPlayers()) do DFX_AddCachedPlayer(plr) end
+
+local DFX_OverlayName = "NexusUtilityVisualOverlay"
+local oldOverlay = DFX_PlayerGui:FindFirstChild(DFX_OverlayName)
+if oldOverlay then pcall(function() oldOverlay:Destroy() end) end
+overlay = Instance.new("ScreenGui")
+overlay.Name = DFX_OverlayName
+overlay.ResetOnSpawn = false
+overlay.IgnoreGuiInset = true
+overlay.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+overlay.DisplayOrder = 998
+overlay.Parent = DFX_PlayerGui
+local DFX_Overlay = overlay
+local DFX_HKRing = Instance.new("Frame")
+DFX_HKRing.Name = "SilentAimHKFOVRing"
+DFX_HKRing.AnchorPoint = Vector2.new(0.5, 0.5)
+DFX_HKRing.Position = UDim2.fromScale(0.5, 0.5)
+DFX_HKRing.Size = UDim2.fromOffset(DFX_HKState.FovRadius * 2, DFX_HKState.FovRadius * 2)
+DFX_HKRing.BackgroundTransparency = 1
+DFX_HKRing.BorderSizePixel = 0
+DFX_HKRing.Visible = false
+DFX_HKRing.Parent = overlay
+local ringCorner = Instance.new("UICorner")
+ringCorner.CornerRadius = UDim.new(1, 0)
+ringCorner.Parent = DFX_HKRing
+local DFX_HKRingStroke = Instance.new("UIStroke")
+DFX_HKRingStroke.Color = DFX_DefaultColor
+DFX_HKRingStroke.Thickness = 1.5
+DFX_HKRingStroke.Transparency = 0.1
+DFX_HKRingStroke.Parent = DFX_HKRing
+
+-- One lightweight tracer follows the exact HK-selected target part.
+local DFX_TargetTracer = Instance.new("Frame")
+DFX_TargetTracer.Name = "HKTargetTracer"
+DFX_TargetTracer.AnchorPoint = Vector2.new(0.5, 0.5)
+DFX_TargetTracer.BackgroundColor3 = DFX_TargetColor
+DFX_TargetTracer.BackgroundTransparency = 0.42
+DFX_TargetTracer.BorderSizePixel = 0
+DFX_TargetTracer.Size = UDim2.fromOffset(1, 1)
+DFX_TargetTracer.Visible = false
+DFX_TargetTracer.ZIndex = 18
+DFX_TargetTracer.Parent = overlay
+
+-- Camlock visual uses a separate thin line only; no Camlock FOV circle is created.
+local DFX_CamlockTracer = Instance.new("Frame")
+DFX_CamlockTracer.Name = "CamlockPreviewLine"
+DFX_CamlockTracer.AnchorPoint = Vector2.new(0.5, 0.5)
+DFX_CamlockTracer.BackgroundColor3 = Color3.fromRGB(130, 185, 255)
+DFX_CamlockTracer.BackgroundTransparency = 0.58
+DFX_CamlockTracer.BorderSizePixel = 0
+DFX_CamlockTracer.Size = UDim2.fromOffset(1, 1)
+DFX_CamlockTracer.Visible = false
+DFX_CamlockTracer.ZIndex = 17
+DFX_CamlockTracer.Parent = overlay
+
+-- Optional floating control: hidden until enabled in the Camlock tab.
+-- It calls the same lock/unlock handler as the in-menu button.
+DFX_CamlockFloatingButton = Instance.new("TextButton")
+DFX_CamlockFloatingButton.Name = "CamlockFloatingToggle"
+DFX_CamlockFloatingButton.AnchorPoint = Vector2.new(0, 0)
+DFX_CamlockFloatingButton.Position = DFX_CamlockButtonPosition
+DFX_CamlockFloatingButton.Size = UDim2.fromOffset(148, 40)
+DFX_CamlockFloatingButton.BackgroundColor3 = Color3.fromRGB(55, 82, 135)
+DFX_CamlockFloatingButton.BackgroundTransparency = 0.12
+DFX_CamlockFloatingButton.BorderSizePixel = 0
+DFX_CamlockFloatingButton.Text = "CAMLOCK  •  LOCK"
+DFX_CamlockFloatingButton.TextColor3 = Color3.new(1, 1, 1)
+DFX_CamlockFloatingButton.TextSize = 11
+DFX_CamlockFloatingButton.Font = Enum.Font.GothamBold
+DFX_CamlockFloatingButton.AutoButtonColor = true
+DFX_CamlockFloatingButton.Visible = false
+DFX_CamlockFloatingButton.ZIndex = 60
+DFX_CamlockFloatingButton.Parent = overlay
+local function DFX_ClampRestoredCamlockButtonPosition()
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+    local viewport = camera.ViewportSize
+    local width, height = 148, 40
+    local saved = DFX_CamlockButtonPosition
+    local x = saved.X.Scale * viewport.X + saved.X.Offset
+    local y = saved.Y.Scale * viewport.Y + saved.Y.Offset
+    x = math.clamp(x, 0, math.max(0, viewport.X - width))
+    y = math.clamp(y, 0, math.max(0, viewport.Y - height))
+    DFX_CamlockButtonPosition = UDim2.fromOffset(x, y)
+    DFX_CamlockFloatingButton.Position = DFX_CamlockButtonPosition
+    DFX_SaveCamlockButtonPrefs()
+end
+task.defer(DFX_ClampRestoredCamlockButtonPosition)
+local DFX_CamlockFloatingCorner = Instance.new("UICorner")
+DFX_CamlockFloatingCorner.CornerRadius = UDim.new(0, 9)
+DFX_CamlockFloatingCorner.Parent = DFX_CamlockFloatingButton
+local DFX_CamlockFloatingStroke = Instance.new("UIStroke")
+DFX_CamlockFloatingStroke.Color = Color3.fromRGB(135, 165, 225)
+DFX_CamlockFloatingStroke.Transparency = 0.35
+DFX_CamlockFloatingStroke.Thickness = 1
+DFX_CamlockFloatingStroke.Parent = DFX_CamlockFloatingButton
+
+DFX_CamlockFloatingButton.InputBegan:Connect(function(input)
+    if DFX_CamlockState.ButtonPositionLocked then return end
+    local inputType = input.UserInputType
+    if inputType == Enum.UserInputType.Touch or inputType == Enum.UserInputType.MouseButton1 then
+        DFX_CamlockButtonDrag = {
+            InputType = inputType,
+            Start = input.Position,
+            StartPosition = DFX_CamlockFloatingButton.AbsolutePosition,
+            Moved = false,
+        }
+    end
+end)
+
+track(UserInputService.InputChanged:Connect(function(input)
+    if DFX_CamlockState.ButtonPositionLocked then
+        DFX_CamlockButtonDrag = nil
+        return
+    end
+    local drag = DFX_CamlockButtonDrag
+    if not drag then return end
+    local isTouch = drag.InputType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch
+    local isMouse = drag.InputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement
+    if not isTouch and not isMouse then return end
+
+    local delta = input.Position - drag.Start
+    if delta.Magnitude > 5 then drag.Moved = true end
+    if not drag.Moved then return end
+
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+    local viewport = camera.ViewportSize
+    local buttonSize = DFX_CamlockFloatingButton.AbsoluteSize
+    local x = math.clamp(drag.StartPosition.X + delta.X, 0, math.max(0, viewport.X - buttonSize.X))
+    local y = math.clamp(drag.StartPosition.Y + delta.Y, 0, math.max(0, viewport.Y - buttonSize.Y))
+    DFX_CamlockFloatingButton.Position = UDim2.fromOffset(x, y)
+    DFX_CamlockButtonPosition = DFX_CamlockFloatingButton.Position
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    local drag = DFX_CamlockButtonDrag
+    if not drag then return end
+    local isTouch = drag.InputType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch
+    local isMouse = drag.InputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1
+    if isTouch or isMouse then
+        if drag.Moved then
+            DFX_CamlockButtonSuppressClickUntil = os.clock() + 0.25
+            DFX_SaveCamlockButtonPrefs()
+        end
+        DFX_CamlockButtonDrag = nil
+    end
+end))
+
+DFX_CamlockFloatingButton.Activated:Connect(function()
+    if os.clock() < DFX_CamlockButtonSuppressClickUntil then return end
+    DFX_ToggleCamlock()
+end)
+DFX_UpdateCamlockFloatingButton()
+
+local function DFX_Round(instance, radius)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, radius or 7)
+    corner.Parent = instance
+    return corner
+end
+local function DFX_GetCharacter(plr)
+    return plr and plr.Character or nil
+end
+local function DFX_GetHumanoid(character)
+    return character and character:FindFirstChildOfClass("Humanoid") or nil
+end
+local function DFX_IsTeammate(plr)
+    if not plr or plr == DFX_LocalPlayer then return false end
+    if DFX_LocalPlayer.Neutral or plr.Neutral then return false end
+    return DFX_LocalPlayer.Team ~= nil and plr.Team ~= nil and DFX_LocalPlayer.Team == plr.Team
+end
+local function DFX_PassesTeam(plr, mode)
+    local teammate = DFX_IsTeammate(plr)
+    if mode == "Teams" then return teammate end
+    if mode == "All" then return true end
+    return not teammate
+end
+
+-- Strict HP filter shared by HK target acquisition and tracer validation.
+-- HP 0, 10, 20, and 30 are excluded; only values greater than 30 pass.
+local function DFX_HKPassHealth(humanoid)
+    if not humanoid or humanoid.MaxHealth <= 0 then
+        return false
+    end
+    return humanoid.Health > (tonumber(DFX_HKState.MinTargetHealth) or 5)
+end
+
+-- Shared viewport/FOV geometry is used by target scanning, validation and drawing.
+local function DFX_HKGetFOVCenter(camera)
+    local viewport = camera.ViewportSize
+    return Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+end
+
+local function DFX_HKGetScreenPoint(camera, worldPosition)
+    local screen, onScreen = camera:WorldToViewportPoint(worldPosition)
+    local center = DFX_HKGetFOVCenter(camera)
+    local dx, dy = screen.X - center.X, screen.Y - center.Y
+    local distanceSquared = dx * dx + dy * dy
+    local radius = math.clamp(tonumber(DFX_HKState.FovRadius) or 100, 20, 600)
+    local insideFov = onScreen and screen.Z > 0 and distanceSquared <= radius * radius
+    return screen, center, distanceSquared, insideFov
+end
+
+local function DFX_CamlockPassHealth(humanoid)
+    return humanoid ~= nil and humanoid.MaxHealth > 0
+        and humanoid.Health > (tonumber(DFX_CamlockState.MinTargetHealth) or 5)
+end
+
+local function DFX_CamlockClearTargetForPlayer(plr, statusText)
+    if not plr then return end
+    local wasTarget = DFX_CamlockState.CandidatePlayer == plr
+        or DFX_CamlockState.LockedPlayer == plr
+    if not wasTarget then return end
+
+    DFX_SetCamlockTargetName(nil)
+    DFX_CamlockState.LockActive = false
+    DFX_CamlockState.CandidatePlayer = nil
+    DFX_CamlockState.CandidatePart = nil
+    DFX_CamlockState.CandidateCharacter = nil
+    DFX_CamlockState.LockedPlayer = nil
+    DFX_CamlockState.LockedPart = nil
+    DFX_CamlockState.LockedCharacter = nil
+    DFX_CamlockState.LastScan = 0
+    if DFX_CamlockTracer then DFX_CamlockTracer.Visible = false end
+    DFX_SetCamlockStatus(statusText or "Target unavailable; choose another target")
+end
+
+local function DFX_CamlockMarkPlayerDead(plr)
+    if not plr then return end
+    local wasCamlockTarget = DFX_CamlockTrackedUserIds[plr.UserId] == true
+        or DFX_CamlockState.CandidatePlayer == plr
+        or DFX_CamlockState.LockedPlayer == plr
+    DFX_CamlockRandomPartCache[plr] = nil
+    if wasCamlockTarget then
+        DFX_CamlockRetiredUserIds[plr.UserId] = true
+        DFX_CamlockClearTargetForPlayer(plr, "Target died; this player is ignored until leaving this server")
+    end
+end
+
+local function DFX_CamlockBindCharacter(plr, character)
+    if not plr or not character then return end
+    local previousConnection = DFX_CamlockDeathConnections[plr]
+    if previousConnection then
+        pcall(function() previousConnection:Disconnect() end)
+        DFX_CamlockDeathConnections[plr] = nil
+    end
+
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+        or character:WaitForChild("Humanoid", 8)
+    if not RuntimeAlive or plr.Character ~= character or not humanoid then return end
+
+    if humanoid.MaxHealth <= 0 or humanoid.Health <= 0 then
+        DFX_CamlockMarkPlayerDead(plr)
+        return
+    end
+    local diedConnection = humanoid.Died:Connect(function()
+        DFX_CamlockMarkPlayerDead(plr)
+    end)
+    DFX_CamlockDeathConnections[plr] = diedConnection
+    track(diedConnection)
+end
+
+local function DFX_CamlockWatchPlayer(plr)
+    if not plr or DFX_CamlockPlayerWatchConnections[plr] then return end
+    local addedConnection = plr.CharacterAdded:Connect(function(character)
+        task.spawn(DFX_CamlockBindCharacter, plr, character)
+    end)
+    local removingConnection = plr.CharacterRemoving:Connect(function(character)
+        local humanoid = DFX_GetHumanoid(character)
+        if humanoid and humanoid.Health <= 0 then
+            DFX_CamlockMarkPlayerDead(plr)
+        end
+    end)
+    DFX_CamlockPlayerWatchConnections[plr] = {addedConnection, removingConnection}
+    track(addedConnection)
+    track(removingConnection)
+    if plr.Character then
+        task.spawn(DFX_CamlockBindCharacter, plr, plr.Character)
+    end
+end
+
+for _, watchedPlayer in ipairs(DFX_PlayerSnapshot) do
+    DFX_CamlockWatchPlayer(watchedPlayer)
+end
+track(DFX_Players.PlayerAdded:Connect(DFX_CamlockWatchPlayer))
+
+local function DFX_CamlockGetPart(plr, character)
+    if not character then return nil end
+    local selected
+    if DFX_CamlockState.TargetPart == "Random" then
+        local cached = DFX_CamlockRandomPartCache[plr]
+        if cached and cached.Character == character and cached.Part
+            and cached.Part:IsA("BasePart") and cached.Part:IsDescendantOf(character) then
+            return cached.Part
+        end
+        local candidates = {
+            {Part = character:FindFirstChild("HumanoidRootPart"), Weight = 6},
+            {Part = character:FindFirstChild("Head"), Weight = 3},
+            {Part = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso"), Weight = 1},
+        }
+        local totalWeight, available = 0, {}
+        for _, candidate in ipairs(candidates) do
+            if candidate.Part and candidate.Part:IsA("BasePart") then
+                totalWeight += candidate.Weight
+                available[#available + 1] = {Part = candidate.Part, Cumulative = totalWeight}
+            end
+        end
+        if totalWeight <= 0 then return nil end
+        local roll = math.random(1, totalWeight)
+        for _, candidate in ipairs(available) do
+            if roll <= candidate.Cumulative then
+                selected = candidate.Part
+                break
+            end
+        end
+        DFX_CamlockRandomPartCache[plr] = {Character = character, Part = selected}
+        return selected
+    elseif DFX_CamlockState.TargetPart == "Torso" then
+        selected = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
+    else
+        selected = character:FindFirstChild(DFX_CamlockState.TargetPart)
+    end
+    if not selected then selected = character:FindFirstChild("HumanoidRootPart") end
+    if not selected then selected = character:FindFirstChild("Head") end
+    return selected
+end
+
+local function DFX_CamlockPredictedPosition(part)
+    if not part or not part.Parent then return nil end
+    local position = part.Position
+    local prediction = math.clamp(tonumber(DFX_CamlockState.Prediction) or 0, 0, 0.5)
+    if prediction > 0 then position += part.AssemblyLinearVelocity * prediction end
+    return position
+end
+
+local function DFX_CamlockScan(camera)
+    if not camera or not DFX_CamlockState.PreviewEnabled or DFX_CamlockState.LockActive then return end
+    local cameraPosition = camera.CFrame.Position
+    local range = math.clamp(tonumber(DFX_CamlockState.TargetRange) or 500, 25, 5000)
+    local rangeSquared = range * range
+    local viewport = camera.ViewportSize
+    local center = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+    local bestPlayer, bestPart, bestCharacter, bestMetric = nil, nil, nil, math.huge
+
+    -- A player who died is excluded for the rest of this server session, even
+    -- after CharacterAdded fires for their respawn.
+    for _, plr in ipairs(DFX_PlayerSnapshot) do
+        local retired = DFX_CamlockRetiredUserIds[plr.UserId] == true
+        if plr ~= DFX_LocalPlayer and not retired and DFX_PassesTeam(plr, DFX_CamlockState.TeamTarget) then
+            local character = plr.Character
+            local humanoid = DFX_GetHumanoid(character)
+            if character and humanoid and humanoid.Health <= 0 then
+                DFX_CamlockMarkPlayerDead(plr)
+            end
+            if character and not DFX_CamlockRetiredUserIds[plr.UserId]
+                and DFX_CamlockPassHealth(humanoid) then
+                local part = DFX_CamlockGetPart(plr, character)
+                if part and part:IsA("BasePart") and part:IsDescendantOf(character) then
+                    local worldPosition = DFX_CamlockPredictedPosition(part) or part.Position
+                    local offset = worldPosition - cameraPosition
+                    local worldDistanceSquared = offset:Dot(offset)
+                    if worldDistanceSquared <= rangeSquared then
+                        local screen, onScreen = camera:WorldToViewportPoint(worldPosition)
+                        if onScreen and screen.Z > 0 and screen.X >= 0 and screen.Y >= 0
+                            and screen.X <= viewport.X and screen.Y <= viewport.Y then
+                            local dx, dy = screen.X - center.X, screen.Y - center.Y
+                            local screenDistanceSquared = dx * dx + dy * dy
+                            local metric
+                            if DFX_CamlockState.Priority == "Lowest Health" then
+                                metric = humanoid.Health
+                            elseif DFX_CamlockState.Priority == "Closest" then
+                                metric = worldDistanceSquared
+                            else
+                                metric = screenDistanceSquared
+                            end
+                            if metric < bestMetric then
+                                bestMetric = metric
+                                bestPlayer, bestPart, bestCharacter = plr, part, character
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    DFX_CamlockState.CandidatePlayer = bestPlayer
+    DFX_CamlockState.CandidatePart = bestPart
+    DFX_CamlockState.CandidateCharacter = bestCharacter
+    if bestPlayer then
+        DFX_CamlockTrackedUserIds[bestPlayer.UserId] = true
+        DFX_SetCamlockTargetName(bestPlayer)
+        DFX_SetCamlockStatus("Line target: " .. DFX_ShortPlayerName(bestPlayer, 16) .. " | press Toggle Camlock")
+    else
+        DFX_SetCamlockTargetName(nil)
+        DFX_SetCamlockStatus("No visible target in range")
+    end
+end
+
+local function DFX_CamlockScanInterval()
+    local count = math.max(0, #DFX_PlayerSnapshot - 1)
+    if count >= 50 then return 0.30 end
+    if count >= 35 then return 0.24 end
+    if count >= 20 then return 0.19 end
+    if count >= 10 then return 0.15 end
+    return 0.12
+end
+
+local function DFX_CamlockTurnRescanCooldown()
+    local count = math.max(0, #DFX_PlayerSnapshot - 1)
+    if count >= 50 then return 0.22 end
+    if count >= 30 then return 0.16 end
+    return 0.10
+end
+
+local function DFX_CamlockCameraTurnNeedsRescan(camera, now)
+    if not DFX_CamlockState.LastScanCameraCFrame then
+        DFX_CamlockState.LastScanCameraCFrame = camera.CFrame
+        return true
+    end
+    local previousLook = DFX_CamlockState.LastScanCameraCFrame.LookVector
+    local currentLook = camera.CFrame.LookVector
+    local dot = math.clamp(previousLook:Dot(currentLook), -1, 1)
+    local turnDegrees = math.deg(math.acos(dot))
+    if turnDegrees >= 3 and now - DFX_CamlockState.LastForcedRescan >= DFX_CamlockTurnRescanCooldown() then
+        DFX_CamlockState.LastForcedRescan = now
+        DFX_CamlockState.LastScanCameraCFrame = camera.CFrame
+        return true
+    end
+    return false
+end
+
+    local DFX_HKWallParams = RaycastParams.new()
+    DFX_HKWallParams.FilterType = Enum.RaycastFilterType.Exclude
+    DFX_HKWallParams.IgnoreWater = true
+    local DFX_HKMouse = DFX_LocalPlayer:GetMouse()
+    local DFX_HK_LastTargetPart = nil
+    local DFX_HK_InternalRaycast = false
+
+    local function DFX_HKRefreshRemoteTokens()
+        local tokens = {}
+        for token in string.gmatch(string.lower(tostring(DFX_HKState.RemoteNames or "")), "[^,%s]+") do
+            if #token > 0 and #token <= 48 then
+                tokens[#tokens + 1] = token
+                if #tokens >= 16 then break end
+            end
+        end
+        DFX_HKState.RemoteNameTokens = tokens
+    end
+
+    local function DFX_HKRemoteMatches(remote)
+        if not remote or not remote.Name then return false end
+        local name = string.lower(remote.Name)
+        for _, token in ipairs(DFX_HKState.RemoteNameTokens) do
+            if string.find(name, token, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function DFX_HKGetPart(plr, char)
+        if not char then return nil end
+        local selected
+        if DFX_HKState.TargetPart == "Random" then
+            local cached = DFX_HKRandomPartCache[plr]
+            if cached and cached.Character == char and cached.Part
+                and cached.Part:IsA("BasePart") and cached.Part:IsDescendantOf(char) then
+                return cached.Part
+            end
+
+            -- Random prefers HumanoidRootPart, then Head, then torso.
+            -- Weighted selection is cached per character so the tracer and
+            -- selected point always use the exact same physical part.
+            local candidates = {
+                {Part = char:FindFirstChild("HumanoidRootPart"), Weight = 6},
+                {Part = char:FindFirstChild("Head"), Weight = 3},
+                {Part = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"), Weight = 1},
+            }
+            local available, totalWeight = {}, 0
+            for _, candidate in ipairs(candidates) do
+                local part = candidate.Part
+                if part and part:IsA("BasePart") then
+                    totalWeight += candidate.Weight
+                    available[#available + 1] = {Part = part, Cumulative = totalWeight}
+                end
+            end
+            if totalWeight == 0 then return nil end
+            local roll = math.random(1, totalWeight)
+            for _, candidate in ipairs(available) do
+                if roll <= candidate.Cumulative then
+                    selected = candidate.Part
+                    break
+                end
+            end
+            DFX_HKRandomPartCache[plr] = {Character = char, Part = selected}
+            return selected
+        elseif DFX_HKState.TargetPart == "Torso" then
+            selected = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+        else
+            selected = char:FindFirstChild(DFX_HKState.TargetPart)
+        end
+        if not selected then selected = char:FindFirstChild("Head") end
+        if not selected then selected = char:FindFirstChild("HumanoidRootPart") end
+        return selected
+    end
+
+    local function DFX_HKVisible(char, position, camera)
+        if not DFX_HKState.WallCheck then return true end
+        if not char or not position or not camera then return false end
+        local origin = camera.CFrame.Position
+        local direction = position - origin
+        if direction.Magnitude < 0.01 then return true end
+        local localChar = DFX_LocalPlayer.Character
+        DFX_HKWallParams.FilterDescendantsInstances = localChar and {localChar} or {}
+        DFX_HK_InternalRaycast = true
+        local ok, result = pcall(function()
+            return DFX_Workspace:Raycast(origin, direction, DFX_HKWallParams)
+        end)
+        DFX_HK_InternalRaycast = false
+        if not ok then return false end
+        return result == nil or result.Instance:IsDescendantOf(char)
+    end
+
+    local DFX_HKPredictedPosition
+
+    local function DFX_ScanTargets(camera)
+        if not camera or not DFX_HKState.Enabled then return end
+
+        local cameraPosition = camera.CFrame.Position
+        local maxRange = math.clamp(tonumber(DFX_HKState.TargetRange) or 500, 25, 5000)
+        local bestPlayer, bestPart, bestMetric = nil, nil, math.huge
+
+        local maxRangeSquared = maxRange * maxRange
+
+        -- Clear first so a failed/partial scan can never leave an old target locked.
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+
+        for _, plr in ipairs(DFX_PlayerSnapshot) do
+            if plr ~= DFX_LocalPlayer and DFX_PassesTeam(plr, DFX_HKState.TeamTarget) then
+                local character = DFX_GetCharacter(plr)
+                local humanoid = DFX_GetHumanoid(character)
+                if character and DFX_HKPassHealth(humanoid) then
+                    local part = DFX_HKGetPart(plr, character)
+                    if part and part:IsA("BasePart") then
+                        local aimPosition = DFX_HKPredictedPosition and DFX_HKPredictedPosition(part) or part.Position
+                        local offset = aimPosition - cameraPosition
+                        local worldDistanceSquared = offset:Dot(offset)
+                        if worldDistanceSquared <= maxRangeSquared then
+                            local inAimArea = DFX_HKState.ThreeSixtyMode
+                            local screenDistanceSquared = math.huge
+                            if not DFX_HKState.ThreeSixtyMode then
+                                local _, _, distanceSquared, insideFov = DFX_HKGetScreenPoint(camera, aimPosition)
+                                screenDistanceSquared = distanceSquared
+                                inAimArea = insideFov
+                            end
+                            if inAimArea and DFX_HKVisible(character, aimPosition, camera) then
+                                local metric
+                                if DFX_HKState.Priority == "Lowest Health" then
+                                    metric = humanoid.Health
+                                elseif DFX_HKState.Priority == "Closest To Crosshair" and not DFX_HKState.ThreeSixtyMode then
+                                    metric = screenDistanceSquared
+                                else
+                                    metric = worldDistanceSquared
+                                end
+                                if metric < bestMetric then
+                                    bestMetric = metric
+                                    bestPlayer, bestPart = plr, part
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        DFX_HKState.CurrentPlayer = bestPlayer
+        DFX_HKState.CurrentPart = bestPart
+    end
+
+    DFX_HKPredictedPosition = function(part)
+        if not part or not part.Parent then return nil end
+        local position = part.Position
+        local prediction = math.clamp(tonumber(DFX_HKState.Prediction) or 0, 0, 0.5)
+        if prediction > 0 then
+            local velocity = part.AssemblyLinearVelocity
+            position = position + velocity * prediction
+        end
+        return position
+    end
+
+    local function DFX_HKHitChancePass()
+        local chance = math.clamp(tonumber(DFX_HKState.HitChance) or 100, 0, 100)
+        if DFX_HKState.ThreeSixtyMode then return true end
+        return chance >= 100 or (chance > 0 and math.random(1, 100) <= chance)
+    end
+
+    local function DFX_HKIsVectorTable(value)
+        if type(value) ~= "table" then return false end
+        return (rawget(value, "X") ~= nil or rawget(value, "x") ~= nil)
+            and (rawget(value, "Y") ~= nil or rawget(value, "y") ~= nil)
+            and (rawget(value, "Z") ~= nil or rawget(value, "z") ~= nil)
+    end
+
+    local function DFX_HKVecFromTable(value)
+        return Vector3.new(
+            tonumber(rawget(value, "X") or rawget(value, "x")) or 0,
+            tonumber(rawget(value, "Y") or rawget(value, "y")) or 0,
+            tonumber(rawget(value, "Z") or rawget(value, "z")) or 0
+        )
+    end
+
+    local function DFX_HKCloneVectorTable(value, vector)
+        local copy = {}
+        for key, item in pairs(value) do
+            local lowerKey = type(key) == "string" and string.lower(key) or key
+            if lowerKey == "x" then copy[key] = vector.X
+            elseif lowerKey == "y" then copy[key] = vector.Y
+            elseif lowerKey == "z" then copy[key] = vector.Z
+            else copy[key] = item end
+        end
+        return copy
+    end
+
+    local DFX_HKDirectionKeys = {direction=true, lookvector=true, dir=true, aimdirection=true}
+    local DFX_HKOriginKeys = {origin=true, start=true, startpos=true, startposition=true, muzzleposition=true}
+    local DFX_HKHitKeys = {hitposition=true, hitpos=true, endposition=true, endpos=true, targetposition=true}
+    local DFX_HKWallKeys = {hitthroughwall=true, ignorewalls=true, wallbang=true, penetrate=true}
+
+    local function DFX_HKRewriteValue(value, keyHint, targetPosition, hitPart, depth, visited)
+        if depth > 5 then return value end
+        local valueType = typeof(value)
+        if valueType == "Vector3" then
+            if DFX_HKDirectionKeys[keyHint] then
+                local delta = targetPosition - value
+                return delta.Magnitude > 0.001 and delta.Unit or value
+            elseif DFX_HKOriginKeys[keyHint] then
+                if DFX_HKState.BulletTeleport then
+                    local delta = targetPosition - value
+                    if delta.Magnitude > 2 then return targetPosition - delta.Unit * 2 end
+                end
+                return value
+            elseif DFX_HKHitKeys[keyHint] then
+                return targetPosition
+            end
+            return value
+        elseif valueType == "CFrame" then
+            if DFX_HKOriginKeys[keyHint] then
+                if DFX_HKState.BulletTeleport then
+                    local delta = targetPosition - value.Position
+                    if delta.Magnitude > 2 then return CFrame.new(targetPosition - delta.Unit * 2) end
+                end
+                return value
+            elseif DFX_HKHitKeys[keyHint] then
+                return CFrame.new(targetPosition)
+            elseif DFX_HKDirectionKeys[keyHint] or keyHint == nil then
+                return CFrame.lookAt(value.Position, targetPosition)
+            end
+            return value
+        elseif valueType == "Ray" then
+            local origin = value.Origin
+            if DFX_HKState.BulletTeleport then
+                local delta = targetPosition - origin
+                if delta.Magnitude > 2 then origin = targetPosition - delta.Unit * 2 end
+            end
+            local delta = targetPosition - origin
+            if delta.Magnitude > 0.001 then return Ray.new(origin, delta.Unit * 1000) end
+            return value
+        elseif valueType == "table" then
+            if DFX_HKIsVectorTable(value) then
+                if DFX_HKHitKeys[keyHint] then
+                    return DFX_HKCloneVectorTable(value, targetPosition)
+                elseif DFX_HKDirectionKeys[keyHint] then
+                    local delta = targetPosition - DFX_HKVecFromTable(value)
+                    if delta.Magnitude > 0.001 then return DFX_HKCloneVectorTable(value, delta.Unit) end
+                elseif DFX_HKOriginKeys[keyHint] and DFX_HKState.BulletTeleport then
+                    local origin = DFX_HKVecFromTable(value)
+                    local delta = targetPosition - origin
+                    if delta.Magnitude > 2 then return DFX_HKCloneVectorTable(value, targetPosition - delta.Unit * 2) end
+                end
+                return value
+            end
+            if visited[value] then return value end
+            visited[value] = true
+            local copy, hasDirection, hasHitPosition, hasHitPart = {}, false, false, false
+            for key, item in pairs(value) do
+                local lowerKey = type(key) == "string" and string.lower(key) or key
+                copy[key] = DFX_HKRewriteValue(item, lowerKey, targetPosition, hitPart, depth + 1, visited)
+                if DFX_HKDirectionKeys[lowerKey] then hasDirection = true end
+                if DFX_HKHitKeys[lowerKey] then hasHitPosition = true end
+                if lowerKey == "hitpart" or lowerKey == "target" then hasHitPart = true end
+            end
+            if hasDirection then
+                if not hasHitPosition then copy.hitPosition = targetPosition end
+                if not hasHitPart then copy.hitPart = hitPart end
+            end
+            if DFX_HKState.Wallbang then
+                for key in pairs(copy) do
+                    local lowerKey = type(key) == "string" and string.lower(key) or key
+                    if DFX_HKWallKeys[lowerKey] then copy[key] = true end
+                end
+            end
+            visited[value] = nil
+            return copy
+        end
+        return value
+    end
+
+    local function DFX_HKInstallHooks()
+        local hookMeta = hookmetamethod
+        local wrapClosure = newcclosure or function(fn) return fn end
+        local getMethod = getnamecallmethod
+        if type(hookMeta) ~= "function" or type(getMethod) ~= "function" then
+            DFX_HKState.HookReady = false
+            DFX_HKState.HookStatus = "Executor missing hookmetamethod or getnamecallmethod" 
+            return
+        end
+
+        local oldNamecall
+        local installed, installError = pcall(function()
+            oldNamecall = hookMeta(game, "__namecall", wrapClosure(function(self, ...)
+                local method = getMethod()
+                if not DFX_HKState.Enabled or DFX_HK_InternalRaycast then
+                    return oldNamecall(self, ...)
+                end
+                if checkcaller and checkcaller() then
+                    return oldNamecall(self, ...)
+                end
+
+                local selectedPart = DFX_HKState.CurrentPart
+                if not selectedPart or not selectedPart.Parent or not DFX_HKHitChancePass() then
+                    return oldNamecall(self, ...)
+                end
+                local targetPosition = DFX_HKPredictedPosition(selectedPart)
+                if not targetPosition then return oldNamecall(self, ...) end
+
+                if method == "Raycast" and DFX_HKState.Methods.Raycast and self == DFX_Workspace then
+                    local origin, direction = ...
+                    if typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" then
+                        return oldNamecall(self, ...)
+                    end
+                    local delta = targetPosition - origin
+                    if delta.Magnitude < 0.001 then return oldNamecall(self, ...) end
+                    if DFX_HKState.BulletTeleport and delta.Magnitude > 2 then
+                        local newOrigin = targetPosition - delta.Unit * 2
+                        return oldNamecall(self, newOrigin, delta.Unit * (delta.Magnitude + 2), select(3, ...))
+                    end
+                    return oldNamecall(self, origin, delta.Unit * direction.Magnitude, select(3, ...))
+                end
+
+                local remoteMethodEnabled = (method == "FireServer" and DFX_HKState.Methods.FireServer)
+                    or (method == "InvokeServer" and DFX_HKState.Methods.InvokeServer)
+                if remoteMethodEnabled then
+                    local className = typeof(self) == "Instance" and self.ClassName or ""
+                    if className ~= "RemoteEvent" and className ~= "UnreliableRemoteEvent" and className ~= "RemoteFunction" then
+                        return oldNamecall(self, ...)
+                    end
+                    if not DFX_HKRemoteMatches(self) then return oldNamecall(self, ...) end
+
+                    local arguments = table.pack(self, ...)
+                    local target = selectedPart
+                    for index = 2, arguments.n do
+                        local item = arguments[index]
+                        local itemType = typeof(item)
+                        if itemType == "table" then
+                            arguments[index] = DFX_HKRewriteValue(item, nil, targetPosition, target, 0, {})
+                        elseif itemType == "Vector3" or itemType == "CFrame" or itemType == "Ray" then
+                            arguments[index] = DFX_HKRewriteValue(item, "direction", targetPosition, target, 0, {})
+                        end
+                    end
+                    return oldNamecall(unpack(arguments, 1, arguments.n))
+                end
+                return oldNamecall(self, ...)
+            end))
+        end)
+
+        if not installed then
+            DFX_HKState.HookReady = false
+            DFX_HKState.HookStatus = "Namecall hook install failed: " .. tostring(installError)
+            return
+        end
+
+        -- Mouse.Hit interception is optional and stays pass-through unless enabled in the HK tab.
+        local oldIndex
+        local indexInstalled, indexError = pcall(function()
+            oldIndex = hookMeta(game, "__index", wrapClosure(function(self, key)
+                if not DFX_HKState.Enabled or not DFX_HKState.Methods.MouseHit
+                    or self ~= DFX_HKMouse or (checkcaller and checkcaller()) then
+                    return oldIndex(self, key)
+                end
+                local part = DFX_HKState.CurrentPart
+                if not part or not part.Parent then return oldIndex(self, key) end
+                if key == "Target" then return part end
+                if key == "TargetFilter" then return nil end
+                local camera = DFX_Workspace.CurrentCamera
+                local position = DFX_HKPredictedPosition(part)
+                if not camera or not position then return oldIndex(self, key) end
+                if key == "X" or key == "Y" then
+                    local screen = camera:WorldToViewportPoint(position)
+                    return key == "X" and screen.X or screen.Y
+                end
+                local origin = camera.CFrame.Position
+                local delta = position - origin
+                if delta.Magnitude < 0.001 then return oldIndex(self, key) end
+                if key == "Hit" then return CFrame.lookAt(position, position + delta.Unit) end
+                if key == "UnitRay" then return Ray.new(origin, delta.Unit) end
+                return oldIndex(self, key)
+            end))
+        end)
+
+        DFX_HKState.HookReady = true
+        if indexInstalled then
+            DFX_HKState.HookStatus = "Ready | Raycast / Remote hooks installed; Mouse.Hit optional"
+        else
+            DFX_HKState.HookStatus = "Ready | Namecall hook installed; Mouse.Hit hook unavailable: " .. tostring(indexError)
+        end
+    end
+
+    DFX_HKRefreshRemoteTokens()
+    DFX_HKState.LastRemoteNames = DFX_HKState.RemoteNames
+    DFX_HKInstallHooks()
+    setControlText(DFX_HKStatusControl, "HK hook status: " .. DFX_HKState.HookStatus .. " | Hotkey: " .. DFX_HKState.Hotkey.Name)
+
+    local DFX_HKInputConnection = DFX_UIS.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed or DFX_UIS:GetFocusedTextBox() or BindingTarget then return end
+        if input.KeyCode == DFX_HKState.Hotkey then
+            DFX_HKState.Enabled = not DFX_HKState.Enabled
+            if not DFX_HKState.Enabled then
+                DFX_HKState.CurrentPlayer = nil
+                DFX_HKState.CurrentPart = nil
+            end
+        end
+    end)
+    track(DFX_HKInputConnection)
+
+
+
+-- ESP objects: one shared overlay and one throttled update loop.
+    local function DFX_CreateEspObject(plr)
+        local holder = Instance.new("Frame")
+        holder.Name = "ESP_" .. plr.UserId
+        holder.BackgroundTransparency = 1
+        holder.BorderSizePixel = 0
+        holder.Size = UDim2.fromOffset(1, 1)
+        holder.Visible = false
+        holder.Parent = DFX_Overlay
+
+        local box = Instance.new("Frame")
+        box.Name = "Box"
+        box.BackgroundTransparency = 1
+        box.BorderSizePixel = 0
+        box.Visible = false
+        box.Parent = holder
+        local boxStroke = Instance.new("UIStroke")
+        boxStroke.Thickness = 1.4
+        boxStroke.Color = DFX_EspColor
+        boxStroke.Parent = box
+
+        local name = Instance.new("TextLabel")
+        name.Name = "Name"
+        name.BackgroundTransparency = 1
+        name.Size = UDim2.fromOffset(180, 18)
+        name.AnchorPoint = Vector2.new(0.5, 1)
+        name.TextColor3 = Color3.new(1, 1, 1)
+        name.TextStrokeColor3 = Color3.new(0, 0, 0)
+        name.TextStrokeTransparency = 0.15
+        name.Font = Enum.Font.GothamBold
+        name.TextSize = 10
+        name.TextTruncate = Enum.TextTruncate.AtEnd
+        name.Visible = false
+        name.Parent = holder
+
+        local healthBg = Instance.new("Frame")
+        healthBg.Name = "HealthBG"
+        healthBg.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+        healthBg.BackgroundTransparency = 0.2
+        healthBg.BorderSizePixel = 0
+        healthBg.Visible = false
+        healthBg.Parent = holder
+        local healthFill = Instance.new("Frame")
+        healthFill.Name = "HealthFill"
+        healthFill.AnchorPoint = Vector2.new(0, 1)
+        healthFill.Position = UDim2.new(0, 0, 1, 0)
+        healthFill.Size = UDim2.new(1, 0, 1, 0)
+        healthFill.BackgroundColor3 = Color3.fromRGB(70, 230, 110)
+        healthFill.BorderSizePixel = 0
+        healthFill.Parent = healthBg
+
+        local headDot = Instance.new("Frame")
+        headDot.Name = "HeadDot"
+        headDot.Size = UDim2.fromOffset(6, 6)
+        headDot.AnchorPoint = Vector2.new(0.5, 0.5)
+        headDot.BackgroundColor3 = DFX_EspColor
+        headDot.BorderSizePixel = 0
+        headDot.Visible = false
+        headDot.Parent = holder
+        DFX_Round(headDot, 6)
+
+        local data = {Holder = holder, Box = box, BoxStroke = boxStroke, Name = name, HealthBG = healthBg, HealthFill = healthFill, HeadDot = headDot, Highlight = nil, Character = nil, Humanoid = nil, Head = nil, Root = nil}
+        DFX_EspObjects[plr] = data
+        return data
+    end
+
+    local function DFX_HideEsp(data)
+        if not data then return end
+        data.Holder.Visible = false
+        data.Box.Visible = false
+        data.Name.Visible = false
+        data.HealthBG.Visible = false
+        data.HeadDot.Visible = false
+        if data.Highlight then
+            pcall(function() data.Highlight.Enabled = false end)
+        end
+    end
+
+    local function DFX_RemoveEsp(plr)
+        local data = DFX_EspObjects[plr]
+        if not data then return end
+        if data.Highlight then pcall(function() data.Highlight:Destroy() end) end
+        if data.Holder then pcall(function() data.Holder:Destroy() end) end
+        data.Highlight, data.Holder = nil, nil
+        data.Character, data.Humanoid, data.Head, data.Root = nil, nil, nil, nil
+        DFX_EspObjects[plr] = nil
+        local char = plr and plr.Character
+        local oldHighlight = char and char:FindFirstChild("DeltaQuickVisualHighlight")
+        if oldHighlight then pcall(function() oldHighlight:Destroy() end) end
+    end
+
+    local function DFX_HealthColor(ratio)
+        ratio = math.clamp(ratio, 0, 1)
+        return Color3.new(1 - ratio, ratio, 0.05)
+    end
+
+    local function DFX_ShortDisplayName(value, maxCharacters)
+        local displayName = tostring(value or "Player")
+        maxCharacters = maxCharacters or 12
+        local ok, nextCharacter = pcall(function()
+            return utf8.offset(displayName, maxCharacters + 1)
+        end)
+        if ok and nextCharacter then
+            return string.sub(displayName, 1, nextCharacter - 1) .. "…"
+        end
+        if #displayName > maxCharacters then
+            return string.sub(displayName, 1, maxCharacters) .. "…"
+        end
+        return displayName
+    end
+
+    local function DFX_UpdateEspPlayer(plr, camera)
+        local data = DFX_EspObjects[plr]
+        if not DFX_State.EspEnabled then
+            if data then DFX_HideEsp(data) end
+            return
+        end
+        if not camera or plr == DFX_LocalPlayer or not DFX_PassesTeam(plr, DFX_State.EspTeamTarget) then
+            if data then DFX_HideEsp(data) end
+            return
+        end
+
+        local char = plr.Character
+        if not char or not char.Parent then
+            if data then DFX_HideEsp(data) end
+            return
+        end
+
+        -- Cache body parts per character; refresh only after respawn or when
+        -- Roblox replaces/removes one of the cached instances.
+        local cacheValid = data
+            and data.Character == char
+            and data.Humanoid and data.Humanoid.Parent == char
+            and data.Head and data.Head.Parent == char
+            and data.Root and data.Root.Parent == char
+
+        local humanoid, head, root
+        if cacheValid then
+            humanoid, head, root = data.Humanoid, data.Head, data.Root
+        else
+            humanoid = DFX_GetHumanoid(char)
+            head = char:FindFirstChild("Head")
+            root = char:FindFirstChild("HumanoidRootPart")
+                or char:FindFirstChild("UpperTorso")
+                or char:FindFirstChild("Torso")
+        end
+
+        if not (humanoid and humanoid.Health > 0 and head and root) then
+            if data then
+                data.Character = char
+                data.Humanoid, data.Head, data.Root = humanoid, head, root
+                DFX_HideEsp(data)
+            end
+            return
+        end
+
+        local cameraDelta = camera.CFrame.Position - root.Position
+        local maxDistance = math.max(100, tonumber(DFX_State.EspMaxDistance) or 2000)
+        if cameraDelta:Dot(cameraDelta) > maxDistance * maxDistance then
+            if data then DFX_HideEsp(data) end
+            return
+        end
+
+        local needsOverlay = DFX_State.EspBox or DFX_State.EspName
+            or DFX_State.EspHealth or DFX_State.EspHeadDot
+        if not needsOverlay and not DFX_State.EspHighlight then
+            if data then DFX_HideEsp(data) end
+            return
+        end
+
+        data = data or DFX_CreateEspObject(plr)
+        if data.Character ~= char then
+            if data.Highlight then
+                pcall(function() data.Highlight:Destroy() end)
+                data.Highlight = nil
+            end
+            data.Character = char
+        end
+        data.Humanoid, data.Head, data.Root = humanoid, head, root
+
+        if DFX_State.EspHighlight then
+            if data.Highlight and (data.Highlight.Adornee ~= char or data.Highlight.Parent ~= char) then
+                pcall(function() data.Highlight:Destroy() end)
+                data.Highlight = nil
+            end
+            if not data.Highlight then
+                local highlight = Instance.new("Highlight")
+                highlight.Name = "DeltaQuickVisualHighlight"
+                highlight.Adornee = char
+                highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                highlight.FillTransparency = 0.62
+                highlight.OutlineTransparency = 0
+                highlight.Parent = char
+                data.Highlight = highlight
+            end
+            data.Highlight.Enabled = true
+        elseif data.Highlight then
+            data.Highlight.Enabled = false
+        end
+
+        -- Highlight-only mode needs no screen projection work.
+        if not needsOverlay then
+            data.Holder.Visible = false
+            data.Box.Visible = false
+            data.Name.Visible = false
+            data.HealthBG.Visible = false
+            data.HeadDot.Visible = false
+            data.Highlight.FillColor = DFX_HKState.CurrentPlayer == plr and DFX_TargetColor or DFX_EspColor
+            return
+        end
+
+        local topWorld = head.Position + Vector3.new(0, math.max(0.2, head.Size.Y * 0.5 + 0.15), 0)
+        local bottomWorld = root.Position - Vector3.new(0, 2.6, 0)
+        local top, topOn = camera:WorldToViewportPoint(topWorld)
+        local bottom, bottomOn = camera:WorldToViewportPoint(bottomWorld)
+        if top.Z <= 0 or bottom.Z <= 0 or not (topOn or bottomOn) then
+            DFX_HideEsp(data)
+            return
+        end
+
+        local height = math.clamp(math.abs(bottom.Y - top.Y), 6, 420)
+        local width = math.clamp(height * 0.52, 5, 220)
+        local centerX = (top.X + bottom.X) * 0.5
+        local topY = math.min(top.Y, bottom.Y)
+        local healthRatio = humanoid.MaxHealth > 0
+            and math.clamp(humanoid.Health / humanoid.MaxHealth, 0, 1) or 1
+
+        local color = DFX_HKState.CurrentPlayer == plr and DFX_TargetColor or DFX_EspColor
+        local healthColor = DFX_HealthColor(healthRatio)
+        local displayColor = DFX_State.EspHealthColor and healthColor or color
+
+        data.Holder.Visible = true
+        data.Name.Visible = DFX_State.EspName
+        if DFX_State.EspName then
+            local shortName = DFX_ShortDisplayName(plr.DisplayName or plr.Name, 12)
+            local nameText = string.format("%s | %dHP", shortName, math.floor(humanoid.Health))
+            if data.Name.Text ~= nameText then data.Name.Text = nameText end
+            if data.Name.TextColor3 ~= displayColor then data.Name.TextColor3 = displayColor end
+            data.Name.Position = UDim2.fromOffset(centerX, topY - 3)
+        end
+
+        data.Box.Visible = DFX_State.EspBox
+        if DFX_State.EspBox then
+            data.Box.Position = UDim2.fromOffset(centerX - width * 0.5, topY)
+            data.Box.Size = UDim2.fromOffset(width, height)
+            if data.BoxStroke.Color ~= displayColor then data.BoxStroke.Color = displayColor end
+        end
+
+        data.HealthBG.Visible = DFX_State.EspHealth
+        if DFX_State.EspHealth then
+            data.HealthBG.Position = UDim2.fromOffset(centerX + width * 0.5 + 4, topY)
+            data.HealthBG.Size = UDim2.fromOffset(4, height)
+            data.HealthFill.Size = UDim2.new(1, 0, healthRatio, 0)
+            if data.HealthFill.BackgroundColor3 ~= healthColor then
+                data.HealthFill.BackgroundColor3 = healthColor
+            end
+        end
+
+        data.HeadDot.Visible = false
+        if DFX_State.EspHeadDot then
+            local headScreen, headOn = camera:WorldToViewportPoint(head.Position)
+            data.HeadDot.Visible = headOn and headScreen.Z > 0
+            if data.HeadDot.Visible then
+                data.HeadDot.Position = UDim2.fromOffset(headScreen.X, headScreen.Y)
+                if data.HeadDot.BackgroundColor3 ~= displayColor then
+                    data.HeadDot.BackgroundColor3 = displayColor
+                end
+            end
+        end
+
+        if data.Highlight then
+            data.Highlight.FillColor = displayColor
+            data.Highlight.OutlineColor = Color3.new(1, 1, 1)
+        end
+    end
+
+    local function DFX_UpdateEspPlayerSafe(plr, camera)
+        local ok = pcall(DFX_UpdateEspPlayer, plr, camera)
+        if not ok and DFX_EspObjects[plr] then
+            DFX_HideEsp(DFX_EspObjects[plr])
+        end
+    end
+
+    local function DFX_HideAllEsp()
+        for _, data in pairs(DFX_EspObjects) do
+            DFX_HideEsp(data)
+        end
+    end
+
+
+
+local DFX_PlayerRemovingConnection = DFX_Players.PlayerRemoving:Connect(function(plr)
+    DFX_RemoveCachedPlayer(plr)
+    DFX_HKRandomPartCache[plr] = nil
+    DFX_CamlockRandomPartCache[plr] = nil
+    DFX_CamlockRetiredUserIds[plr.UserId] = nil
+    DFX_CamlockTrackedUserIds[plr.UserId] = nil
+    local deathConnection = DFX_CamlockDeathConnections[plr]
+    if deathConnection then pcall(function() deathConnection:Disconnect() end) end
+    DFX_CamlockDeathConnections[plr] = nil
+    local watchConnections = DFX_CamlockPlayerWatchConnections[plr]
+    if watchConnections then
+        for _, connection in ipairs(watchConnections) do
+            pcall(function() connection:Disconnect() end)
+        end
+    end
+    DFX_CamlockPlayerWatchConnections[plr] = nil
+    if DFX_CamlockState.CandidatePlayer == plr or DFX_CamlockState.LockedPlayer == plr then
+        DFX_CamlockState.CandidatePlayer = nil
+        DFX_CamlockState.CandidatePart = nil
+        DFX_CamlockState.CandidateCharacter = nil
+        DFX_CamlockState.LockedPlayer = nil
+        DFX_CamlockState.LockedPart = nil
+        DFX_CamlockState.LockedCharacter = nil
+        DFX_CamlockState.LockActive = false
+        DFX_CamlockState.LastScan = 0
+        if DFX_CamlockTracer then DFX_CamlockTracer.Visible = false end
+        DFX_SetCamlockTargetName(nil)
+        DFX_SetCamlockStatus("Player left; choose another target")
+    end
+    if DFX_HKState.CurrentPlayer == plr then
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+    end
+    DFX_RemoveEsp(plr)
+end)
+track(DFX_PlayerRemovingConnection)
+
+local DFX_LastViewportX, DFX_LastViewportY, DFX_LastHKRadius = nil, nil, nil
+local DFX_LastHKVisible, DFX_LastHKTargeted, DFX_LastHKStatusText = nil, nil, nil
+local DFX_LastHKStatusUpdate = 0
+local DFX_LastScanCameraCFrame = nil
+local DFX_LastForcedRescan = 0
+
+local function DFX_HKCameraTurnNeedsRescan(camera, now)
+    if not DFX_LastScanCameraCFrame then
+        DFX_LastScanCameraCFrame = camera.CFrame
+        return true
+    end
+    local previousLook = DFX_LastScanCameraCFrame.LookVector
+    local currentLook = camera.CFrame.LookVector
+    local dot = math.clamp(previousLook:Dot(currentLook), -1, 1)
+    local turnDegrees = math.deg(math.acos(dot))
+    if turnDegrees >= 4 and now - DFX_LastForcedRescan >= DFX_GetHKTurnRescanCooldown() then
+        DFX_LastForcedRescan = now
+        DFX_LastScanCameraCFrame = camera.CFrame
+        return true
+    end
+    return false
+end
+
+local function DFX_UpdateLineVisual(line, origin, endpoint, thickness)
+    local delta = endpoint - origin
+    local length = delta.Magnitude
+    if length <= 1 then
+        line.Visible = false
+        return
+    end
+    line.Position = UDim2.fromOffset((origin.X + endpoint.X) * 0.5, (origin.Y + endpoint.Y) * 0.5)
+    line.Size = UDim2.fromOffset(length, thickness or 1.1)
+    line.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+    line.Visible = true
+end
+
+local function DFX_ValidateCamlockTarget(camera, plr, part, expectedCharacter)
+    if not camera or not plr or not part or not part:IsA("BasePart") or not part.Parent then return nil end
+    if DFX_CamlockRetiredUserIds[plr.UserId] then return nil end
+    local character = expectedCharacter
+    if not character or plr.Character ~= character then return nil end
+    local humanoid = DFX_GetHumanoid(character)
+    if not DFX_CamlockPassHealth(humanoid) or not part:IsDescendantOf(character)
+        or not DFX_PassesTeam(plr, DFX_CamlockState.TeamTarget) then
+        return nil
+    end
+    local worldPosition = DFX_CamlockPredictedPosition(part) or part.Position
+    local offset = worldPosition - camera.CFrame.Position
+    local range = math.clamp(tonumber(DFX_CamlockState.TargetRange) or 500, 25, 5000)
+    if offset:Dot(offset) > range * range then return nil end
+    local screen, onScreen = camera:WorldToViewportPoint(worldPosition)
+    local viewport = camera.ViewportSize
+    if not onScreen or screen.Z <= 0 or screen.X < 0 or screen.Y < 0
+        or screen.X > viewport.X or screen.Y > viewport.Y then
+        return nil
+    end
+    return worldPosition, Vector2.new(screen.X, screen.Y)
+end
+
+-- Locked-target validation is intentionally sticky: once acquired, range,
+-- screen visibility, preview visibility, team changes, and HP falling to 1-5
+-- do not break the lock. It ends on death, character replacement, disconnect,
+-- or an explicit user release. Acquisition still requires HP > 5.
+local function DFX_ValidateCamlockLockedTarget(plr, part, expectedCharacter)
+    if not plr or plr.Parent ~= DFX_Players then return nil, "Player unavailable" end
+    if DFX_CamlockRetiredUserIds[plr.UserId] then return nil, "Target died" end
+    local character = expectedCharacter
+    if not character or plr.Character ~= character then return nil, "Target character ended" end
+    local humanoid = DFX_GetHumanoid(character)
+    if not humanoid or humanoid.MaxHealth <= 0 then return nil, "Target character ended" end
+    if humanoid.Health <= 0 then return nil, "Target died" end
+
+    if not part or not part:IsA("BasePart") or not part.Parent or not part:IsDescendantOf(character) then
+        part = DFX_CamlockGetPart(plr, character)
+        if part then DFX_CamlockState.LockedPart = part end
+    end
+    if not part or not part:IsA("BasePart") or not part.Parent or not part:IsDescendantOf(character) then
+        return nil, "Waiting for locked body part"
+    end
+
+    return DFX_CamlockPredictedPosition(part) or part.Position, part
+end
+
+local function DFX_UpdateCamlock(camera, now, deltaTime)
+    if not DFX_CamlockState.LockActive then
+        local cameraTurned = DFX_CamlockCameraTurnNeedsRescan(camera, now)
+        local scanDue = now - DFX_CamlockState.LastScan >= DFX_CamlockScanInterval()
+        if DFX_CamlockState.PreviewEnabled and (scanDue or cameraTurned) then
+            DFX_CamlockState.LastScan = now
+            DFX_CamlockState.LastScanCameraCFrame = camera.CFrame
+            local ok = pcall(DFX_CamlockScan, camera)
+            if not ok then
+                DFX_CamlockState.CandidatePlayer = nil
+                DFX_CamlockState.CandidatePart = nil
+                DFX_CamlockState.CandidateCharacter = nil
+                DFX_SetCamlockTargetName(nil)
+                DFX_SetCamlockStatus("Preview scan error")
+            end
+        end
+
+        local candidateWorld, candidateScreen
+        if DFX_CamlockState.PreviewEnabled then
+            candidateWorld, candidateScreen = DFX_ValidateCamlockTarget(
+                camera, DFX_CamlockState.CandidatePlayer, DFX_CamlockState.CandidatePart,
+                DFX_CamlockState.CandidateCharacter
+            )
+        end
+        if candidateWorld and candidateScreen then
+            local viewport = camera.ViewportSize
+            local origin = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+            DFX_UpdateLineVisual(DFX_CamlockTracer, origin, candidateScreen, 1.0)
+        else
+            DFX_CamlockTracer.Visible = false
+            -- If preview is merely hidden, retain the last candidate so the
+            -- user can still press Lock without needing the line on screen.
+            -- When preview is active, an invalid candidate is discarded.
+            if DFX_CamlockState.PreviewEnabled and DFX_CamlockState.CandidatePlayer then
+                DFX_CamlockState.CandidatePlayer = nil
+                DFX_CamlockState.CandidatePart = nil
+                DFX_CamlockState.CandidateCharacter = nil
+                DFX_CamlockState.LastScan = 0
+                DFX_SetCamlockTargetName(nil)
+            end
+        end
+        return
+    end
+
+    local lockedWorld, lockedPartOrReason = DFX_ValidateCamlockLockedTarget(
+        DFX_CamlockState.LockedPlayer, DFX_CamlockState.LockedPart,
+        DFX_CamlockState.LockedCharacter
+    )
+    if not lockedWorld then
+        local reason = tostring(lockedPartOrReason or "Target unavailable")
+        if reason == "Target died" then
+            DFX_CamlockMarkPlayerDead(DFX_CamlockState.LockedPlayer)
+            return
+        end
+        -- If the character/part is briefly rebuilding but the player is still
+        -- alive, keep the lock state and wait rather than selecting someone else.
+        local lockedPlayer = DFX_CamlockState.LockedPlayer
+        local lockedCharacter = DFX_CamlockState.LockedCharacter
+        local lockedHumanoid = lockedCharacter and DFX_GetHumanoid(lockedCharacter)
+        if lockedPlayer and lockedPlayer.Parent == DFX_Players
+            and lockedCharacter and lockedPlayer.Character == lockedCharacter
+            and lockedHumanoid and lockedHumanoid.Health > 0 then
+            DFX_CamlockTracer.Visible = false
+            DFX_SetCamlockTargetName(lockedPlayer)
+            DFX_SetCamlockStatus("Locked: " .. DFX_ShortPlayerName(lockedPlayer, 16) .. " | " .. reason)
+            return
+        end
+        DFX_CamlockState.LockActive = false
+        DFX_CamlockState.LockedPlayer = nil
+        DFX_CamlockState.LockedPart = nil
+        DFX_CamlockState.LockedCharacter = nil
+        DFX_CamlockTracer.Visible = false
+        DFX_SetCamlockTargetName(nil)
+        DFX_SetCamlockStatus("Target unavailable; lock released")
+        return
+    end
+
+    local lockedPart = lockedPartOrReason
+    DFX_CamlockState.LockedPart = lockedPart
+    local viewport = camera.ViewportSize
+    local origin = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+    local lockedScreen, lockedOnScreen = camera:WorldToViewportPoint(lockedWorld)
+    if DFX_CamlockState.PreviewEnabled and lockedOnScreen and lockedScreen.Z > 0
+        and lockedScreen.X >= 0 and lockedScreen.Y >= 0
+        and lockedScreen.X <= viewport.X and lockedScreen.Y <= viewport.Y then
+        DFX_UpdateLineVisual(DFX_CamlockTracer, origin, Vector2.new(lockedScreen.X, lockedScreen.Y), 1.0)
+    else
+        DFX_CamlockTracer.Visible = false
+    end
+
+    local desired = CFrame.lookAt(camera.CFrame.Position, lockedWorld)
+    if DFX_CamlockState.Mode == "Normal" then
+        camera.CFrame = desired
+    else
+        local smoothness = math.clamp(tonumber(DFX_CamlockState.Smoothness) or 0.22, 0.01, 1)
+        local frameScale = math.clamp((tonumber(deltaTime) or (1 / 60)) * 60, 0, 3)
+        local alpha = 1 - ((1 - smoothness) ^ frameScale)
+        camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+    end
+end
+
+track(DFX_RunService.RenderStepped:Connect(function(deltaTime)
+    if not DFX_Alive or not RuntimeAlive then return end
+    local camera = DFX_Workspace.CurrentCamera
+    if not camera then
+        if DFX_HKRing.Visible then DFX_HKRing.Visible = false end
+        if DFX_TargetTracer.Visible then DFX_TargetTracer.Visible = false end
+        if DFX_CamlockTracer.Visible then DFX_CamlockTracer.Visible = false end
+        DFX_LastHKVisible = nil
+        return
+    end
+
+    local viewport = camera.ViewportSize
+    local hkFovCenter = DFX_HKGetFOVCenter(camera)
+    if DFX_LastViewportX ~= viewport.X or DFX_LastViewportY ~= viewport.Y then
+        DFX_LastViewportX, DFX_LastViewportY = viewport.X, viewport.Y
+    end
+    -- Ring, scanner and tracer all use the same WorldToViewportPoint coordinate space.
+    DFX_HKRing.Position = UDim2.fromOffset(hkFovCenter.X, hkFovCenter.Y)
+    if DFX_LastHKRadius ~= DFX_HKState.FovRadius then
+        DFX_LastHKRadius = DFX_HKState.FovRadius
+        DFX_HKRing.Size = UDim2.fromOffset(DFX_HKState.FovRadius * 2, DFX_HKState.FovRadius * 2)
+    end
+    local hkVisible = DFX_HKState.Enabled and DFX_HKState.FovVisible and not DFX_HKState.ThreeSixtyMode
+    if DFX_LastHKVisible ~= hkVisible then
+        DFX_LastHKVisible = hkVisible
+        DFX_HKRing.Visible = hkVisible
+    end
+
+    local now = os.clock()
+    DFX_UpdateCamlock(camera, now, deltaTime)
+    if DFX_HKState.RemoteNames ~= DFX_HKState.LastRemoteNames then
+        DFX_HKRefreshRemoteTokens()
+        DFX_HKState.LastRemoteNames = DFX_HKState.RemoteNames
+    end
+    local cameraTurned = DFX_HKCameraTurnNeedsRescan(camera, now)
+    local scanDue = now - DFX_HKState.LastTargetScan >= DFX_GetHKScanInterval()
+    if DFX_HKState.Enabled and (scanDue or cameraTurned) then
+        DFX_HKState.LastTargetScan = now
+        DFX_LastScanCameraCFrame = camera.CFrame
+        local scanOK = pcall(DFX_ScanTargets, camera)
+        if not scanOK then
+            DFX_HKState.CurrentPlayer = nil
+            DFX_HKState.CurrentPart = nil
+        end
+    elseif not DFX_HKState.Enabled then
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+        DFX_LastScanCameraCFrame = camera.CFrame
+    end
+
+    -- Validate the HK target every frame. Target acquisition stays throttled,
+    -- but dead, missing, out-of-range, or out-of-FOV targets are discarded
+    -- immediately so hooks and the tracer cannot keep a stale target.
+    local tracerPlayer = DFX_HKState.CurrentPlayer
+    local tracerPart = DFX_HKState.CurrentPart
+    local hkTargetValid = false
+    local targetScreen = nil
+
+    if DFX_HKState.Enabled and tracerPlayer and tracerPart
+        and tracerPart:IsA("BasePart") and tracerPart.Parent then
+        local character = tracerPlayer.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if character and DFX_HKPassHealth(humanoid)
+            and tracerPart:IsDescendantOf(character)
+            and DFX_PassesTeam(tracerPlayer, DFX_HKState.TeamTarget) then
+            local targetWorldPosition = DFX_HKPredictedPosition(tracerPart) or tracerPart.Position
+            local targetOffset = targetWorldPosition - camera.CFrame.Position
+            local targetRange = math.clamp(tonumber(DFX_HKState.TargetRange) or 500, 25, 5000)
+            local insideRange = targetOffset:Dot(targetOffset) <= (targetRange * targetRange)
+            local targetScreenPosition, _, _, insideFov = DFX_HKGetScreenPoint(camera, targetWorldPosition)
+            if DFX_HKState.ThreeSixtyMode then insideFov = true end
+
+            if insideRange and insideFov then
+                hkTargetValid = true
+                targetScreen = targetScreenPosition
+            end
+        end
+    end
+
+    if DFX_HKState.Enabled and (tracerPlayer ~= nil or tracerPart ~= nil) and not hkTargetValid then
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+        -- Reacquire immediately on the next frame instead of waiting for the old scan timer.
+        DFX_HKState.LastTargetScan = 0
+    elseif not DFX_HKState.Enabled then
+        DFX_HKState.CurrentPlayer = nil
+        DFX_HKState.CurrentPart = nil
+    end
+
+    -- The HK tracer is controlled from the HK tab and does not depend on ESP.
+    -- It is only displayed in normal FOV mode, never in 360-degree mode.
+    local tracerVisible = DFX_HKState.TracerEnabled
+        and DFX_HKState.Enabled
+        and not DFX_HKState.ThreeSixtyMode
+        and hkTargetValid
+        and targetScreen ~= nil
+
+    if tracerVisible then
+        -- Start at the HK FOV center; with a valid endpoint the full segment
+        -- stays inside the circular FOV area.
+        local origin = DFX_HKGetFOVCenter(camera)
+        local endpoint = Vector2.new(targetScreen.X, targetScreen.Y)
+        local delta = endpoint - origin
+        local length = delta.Magnitude
+        if length > 1 then
+            DFX_TargetTracer.Position = UDim2.fromOffset((origin.X + endpoint.X) * 0.5, (origin.Y + endpoint.Y) * 0.5)
+            DFX_TargetTracer.Size = UDim2.fromOffset(length, 1.1)
+            DFX_TargetTracer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+            DFX_TargetTracer.Visible = true
+        else
+            DFX_TargetTracer.Visible = false
+        end
+    else
+        DFX_TargetTracer.Visible = false
+    end
+    local targeted = DFX_HKState.CurrentPart ~= nil
+    if DFX_LastHKTargeted ~= targeted then
+        DFX_LastHKTargeted = targeted
+        DFX_HKRingStroke.Color = targeted and DFX_TargetColor or DFX_DefaultColor
+    end
+    -- Text/status refresh is throttled; it does not need a per-frame string build.
+    if now - DFX_LastHKStatusUpdate >= 0.25 then
+        DFX_LastHKStatusUpdate = now
+        local statusText = "HK hook status: " .. DFX_HKState.HookStatus .. " | Target: " .. (DFX_HKState.CurrentPlayer and DFX_HKState.CurrentPlayer.Name or "none")
+        if DFX_LastHKStatusText ~= statusText then
+            DFX_LastHKStatusText = statusText
+            setControlText(DFX_HKStatusControl, statusText)
+        end
+    end
+
+    if DFX_State.EspEnabled then
+        DFX_EspWasEnabled = true
+        if now >= DFX_EspNextBatch then
+            local total = #DFX_PlayerSnapshot
+            local count = math.max(0, total - (DFX_PlayerSet[DFX_LocalPlayer] and 1 or 0))
+            if count == 0 then
+                DFX_EspCursor = 1
+                DFX_EspNextBatch = now + 0.25
+            else
+                local batchSize, batchInterval = DFX_GetEspBatchSettings(count)
+                DFX_EspNextBatch = now + batchInterval
+                local processed = 0
+                while processed < batchSize and count > 0 do
+                    if DFX_EspCursor > total then DFX_EspCursor = 1 end
+                    local plr = DFX_PlayerSnapshot[DFX_EspCursor]
+                    DFX_EspCursor += 1
+                    if plr and plr ~= DFX_LocalPlayer then
+                        DFX_UpdateEspPlayerSafe(plr, camera)
+                        processed += 1
+                    end
+                end
+            end
+        end
+    elseif DFX_EspWasEnabled then
+        DFX_EspWasEnabled = false
+        DFX_EspCursor = 1
+        DFX_HideAllEsp()
+    end
+end))
+
+track(LocalPlayer.CharacterRemoving:Connect(function()
+    DFX_HKState.CurrentPlayer = nil
+    DFX_HKState.CurrentPart = nil
+    DFX_CamlockState.LockActive = false
+    DFX_CamlockState.CandidatePlayer = nil
+    DFX_CamlockState.CandidatePart = nil
+    DFX_CamlockState.CandidateCharacter = nil
+    DFX_CamlockState.LockedPlayer = nil
+    DFX_CamlockState.LockedPart = nil
+    DFX_CamlockState.LockedCharacter = nil
+    DFX_CamlockTracer.Visible = false
+    DFX_CamlockState.LastScan = 0
+    DFX_SetCamlockTargetName(nil)
+    DFX_SetCamlockStatus("Waiting for character")
+end))
+
+print("[Nexus Utility V15.2] Camlock sticky target until death/manual release; floating button position lock; V13 systems retained")
+end
+
+DFX_InitializeVisualRuntime()
