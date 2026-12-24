@@ -1,0 +1,173 @@
+
+
+local RAW_URL = "https://raw.githubusercontent.com/make-ui-lua/Dodkd/refs/heads/main/GK1.txt"
+local OUTPUT_FILE = "GK1_GitHub_Source.txt"
+local MAX_BYTES = 4 * 1024 * 1024
+local REQUEST_TIMEOUT = 20
+
+local function log(...)
+    pcall(print, "[GK1 Inspector]", ...)
+end
+
+local function get_request_function()
+    if type(request) == "function" then
+        return request, "request"
+    end
+
+    if type(http_request) == "function" then
+        return http_request, "http_request"
+    end
+
+    if type(syn) == "table" and type(syn.request) == "function" then
+        return syn.request, "syn.request"
+    end
+
+    return nil, "none"
+end
+
+local function validate_url(url)
+    if type(url) ~= "string" then
+        error("RAW_URL must be a string")
+    end
+
+    local host = url:match("^https://([^/%?#]+)")
+    if host ~= "raw.githubusercontent.com" then
+        error("Use a public raw.githubusercontent.com URL only")
+    end
+
+    if url:find("[%c%s]") then
+        error("URL contains whitespace or control characters")
+    end
+end
+
+local function fetch_source()
+    validate_url(RAW_URL)
+
+    local req, request_name = get_request_function()
+    local body
+
+    if req then
+        log("Fetching with", request_name)
+
+        local response = req({
+            Url = RAW_URL,
+            Method = "GET",
+            Timeout = REQUEST_TIMEOUT,
+            Headers = {
+                ["Accept"] = "text/plain"
+            }
+        })
+
+        if type(response) == "string" then
+            body = response
+        elseif type(response) == "table" then
+            local status = tonumber(response.StatusCode or response.StatusCodeNumber or 0) or 0
+            body = response.Body or response.body
+
+            if status ~= 0 and status ~= 200 then
+                error("GitHub returned HTTP " .. tostring(status))
+            end
+        else
+            error("Unexpected response type from " .. request_name)
+        end
+    elseif game and type(game.HttpGet) == "function" then
+        log("Fetching with game:HttpGet (this fallback may not support a request timeout)")
+        body = game:HttpGet(RAW_URL, true)
+    else
+        error("No supported HTTP function was found in this executor")
+    end
+
+    if type(body) ~= "string" or #body == 0 then
+        error("GitHub returned an empty or invalid response")
+    end
+
+    if #body > MAX_BYTES then
+        error("Source is larger than the 4 MiB safety limit")
+    end
+
+    return body
+end
+
+local function report_environment()
+    local req, req_name = get_request_function()
+    local function has_member_fn(object, key)
+        local ok, value = pcall(function()
+            return object and object[key]
+        end)
+        return ok and type(value) == "function"
+    end
+
+    local executor_name = "unknown"
+    if type(identifyexecutor) == "function" then
+        local ok, value = pcall(identifyexecutor)
+        if ok and value ~= nil then
+            executor_name = tostring(value)
+        end
+    end
+    log("Executor:", executor_name)
+    log("HTTP:", req_name ~= "none" and req_name or ((game and type(game.HttpGet) == "function") and "game:HttpGet" or "unavailable"))
+    log("loadstring:", type(loadstring) == "function" and "available" or "unavailable")
+    log("getgenv:", type(getgenv) == "function" and "available" or "unavailable")
+    log("getfenv:", type(getfenv) == "function" and "available" or "unavailable")
+    log("clonefunction:", type(clonefunction) == "function" and "available" or "unavailable")
+    log("islclosure:", type(islclosure) == "function" and "available" or "unavailable")
+    log("iscclosure:", type(iscclosure) == "function" and "available" or "unavailable")
+    log("bit32.bxor:", (type(bit32) == "table" and type(bit32.bxor) == "function") and "available" or "unavailable")
+    log("debug.getinfo:", (type(debug) == "table" and type(debug.getinfo) == "function") and "available" or "unavailable")
+    log("debug.info:", (type(debug) == "table" and type(debug.info) == "function") and "available" or "unavailable")
+    log("debug.gethook:", (type(debug) == "table" and type(debug.gethook) == "function") and "available" or "unavailable")
+    log("Vector3.new:", has_member_fn(Vector3, "new") and "available" or "unavailable")
+    log("Vector2.new:", has_member_fn(Vector2, "new") and "available" or "unavailable")
+    log("CFrame.new:", has_member_fn(CFrame, "new") and "available" or "unavailable")
+    log("Color3.new:", has_member_fn(Color3, "new") and "available" or "unavailable")
+    log("UDim2.new:", has_member_fn(UDim2, "new") and "available" or "unavailable")
+    log("Rect.new:", has_member_fn(Rect, "new") and "available" or "unavailable")
+    log("NumberRange.new:", has_member_fn(NumberRange, "new") and "available" or "unavailable")
+    log("Instance.new:", has_member_fn(Instance, "new") and "available" or "unavailable")
+    log("task.wait:", (type(task) == "table" and type(task.wait) == "function") and "available" or "unavailable")
+    log("writefile:", type(writefile) == "function" and "available" or "unavailable")
+end
+
+report_environment()
+
+local finished = false
+
+local function worker()
+    local ok, result = pcall(fetch_source)
+    finished = true
+
+    if not ok then
+        log("FETCH FAILED:", tostring(result))
+        return
+    end
+
+    local source = result
+    log("Fetch complete. Bytes:", #source)
+
+    if type(writefile) == "function" then
+        local saved, save_error = pcall(writefile, OUTPUT_FILE, source)
+        if saved then
+            log("Saved source to:", OUTPUT_FILE)
+            log("The file was saved as text and was NOT executed.")
+        else
+            log("Could not save file:", tostring(save_error))
+            log("First 2000 characters:\n", source:sub(1, 2000))
+        end
+    else
+        log("writefile is unavailable. First 2000 characters:\n", source:sub(1, 2000))
+    end
+end
+
+if task and type(task.spawn) == "function" then
+    task.spawn(worker)
+
+    if type(task.delay) == "function" then
+        task.delay(REQUEST_TIMEOUT + 5, function()
+            if not finished then
+                warn("[GK1 Inspector] Still waiting for the HTTP request. This watchdog reports the delay but cannot cancel a blocked game:HttpGet call.")
+            end
+        end)
+    end
+else
+    worker()
+end
